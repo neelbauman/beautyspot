@@ -93,4 +93,5 @@ v2.7.7 以前の変更は [GitHub Releases](https://github.com/neelbauman/beauty
 * pandas が無い環境で、`beautyspot gc` が孤立ファイルの削除を黙ってスキップしていました。
 * `beautyspot ui` が、認証のないダッシュボードを全ネットワークインターフェースで公開していました。
 * マシンの起動から 60 秒以内は、`gc_probability` による自動クリーンアップが一度も実行されませんでした。
+* **配布物:** ソース配布物（sdist）に、開発時のローカルキャッシュ（`.beautyspot/`）やカバレッジレポートなど、リポジトリで管理していないファイルが含まれていました。sdist に含めるファイルを明示的に列挙するようにしました（wheel は影響を受けません）。
 * README の Quick Start が、現在の API では動作しませんでした。README のコード例はテストで実行されるようになりました。

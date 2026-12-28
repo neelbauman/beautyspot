@@ -17,3 +17,8 @@ src/beautyspot/_version.py
 
 # pytest
 .coverage
+
+# Local caches and reports (also ignored by their own nested .gitignore,
+# which build tools do not read)
+.beautyspot/
+htmlcov/

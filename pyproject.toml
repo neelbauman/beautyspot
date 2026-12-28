@@ -87,6 +87,27 @@ version-file = "src/beautyspot/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/beautyspot"]
 
+# sdist に含めるものは明示的に列挙する。
+# 列挙しない場合、hatchling は「ルートの .gitignore に無いもの」をすべて含める。
+# 入れ子の .gitignore で無視されているだけのローカル成果物 (.beautyspot/ の
+# キャッシュ、htmlcov/ など) が配布物に混入するのを防ぐ。
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/.claude-plugin",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+]
+exclude = [
+    ".beautyspot",
+    "htmlcov",
+    "*.db",
+    "*.db-shm",
+    "*.db-wal",
+]
+
 [tool.uv]
 default-groups = ["dev"]
 

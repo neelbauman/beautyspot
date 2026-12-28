@@ -93,6 +93,61 @@ jobs:
           "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" skill install
           test -f .claude/skills/beautyspot/SKILL.md
 
+  package:
+    # 配布物に、ローカルの成果物 (キャッシュ、レポート、秘密情報) が混入しないこと。
+    # hatchling はルートの .gitignore しか見ないため、入れ子の .gitignore で
+    # 無視されているだけのファイルは、明示的に除外しないと sdist に入る。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build with decoy files present
+        run: |
+          mkdir -p .beautyspot/blobs htmlcov
+          printf '*\n' > .beautyspot/.gitignore
+          echo decoy > .beautyspot/decoy.db
+          echo decoy > .beautyspot/blobs/decoy.bin
+          printf '*\n' > htmlcov/.gitignore
+          echo decoy > htmlcov/index.html
+          echo decoy > untracked_notes.txt
+          uv build
+
+      - name: Inspect the distributions
+        run: |
+          python3 - <<'PY'
+          import glob
+          import sys
+          import tarfile
+          import zipfile
+
+          (sdist,) = glob.glob("dist/*.tar.gz")
+          (wheel,) = glob.glob("dist/*.whl")
+
+          allowed = {"src", "tests", ".claude-plugin", "README.md", "CHANGELOG.md",
+                     "LICENSE", "pyproject.toml", "PKG-INFO", ".gitignore"}
+          names = [n.split("/", 1)[1] for n in tarfile.open(sdist).getnames() if "/" in n]
+          unexpected = sorted({n.split("/")[0] for n in names} - allowed)
+          leaked = [n for n in names if "decoy" in n or ".beautyspot" in n or "htmlcov" in n]
+          if unexpected or leaked:
+              sys.exit(f"sdist contains unexpected files: {unexpected} {leaked[:5]}")
+
+          wheel_names = zipfile.ZipFile(wheel).namelist()
+          for required in ("beautyspot/py.typed", "beautyspot/skills/beautyspot/SKILL.md",
+                           "beautyspot/skills/beautyspot/reference.md"):
+              if required not in wheel_names:
+                  sys.exit(f"wheel is missing {required}")
+          outside = [n for n in wheel_names if not n.startswith(("beautyspot/", "beautyspot-"))]
+          if outside:
+              sys.exit(f"wheel contains files outside the package: {outside[:5]}")
+          print(f"sdist: {len(names)} files, wheel: {len(wheel_names)} files")
+          PY
+
   docs:
     # リンク切れやアンカー切れを検出する
     runs-on: ubuntu-latest
