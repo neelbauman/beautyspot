@@ -6,13 +6,15 @@ header: |
   CLI テスト
 level: 2.21
 links:
-- SPEC021: B5LCZ6KHXCjZ4tt5aHXeSl7qz3bz0-pxetrg_5lZIhE=
+- SPEC021: rlsQp3-p0d-H_25Or8qnpH6z0OVS5g9fKmjJY47F4Vk=
 normative: true
 ref: ''
 references:
 - path: tests/integration/cli/test_cli.py
   type: file
-reviewed: X50iVTTjFyI5Dgje-US3NiOWI070UHPy-lfUqHWCkBY=
+- path: tests/integration/cli/test_skill_cli.py
+  type: file
+reviewed: cs60qZq-lH3hYyQq79rnQnb6LMioGj7D8K4KLu3blOY=
 text: |
   ## 目的
 
@@ -27,3 +29,18 @@ text: |
   - **gc / prune コマンド**: 有効期限切れタスクの削除と孤立Blobの清掃が正しく実行されること
   - **E2E パイプライン**: `@mark` でキャッシュ保存 → `beautyspot list` で確認 → `beautyspot clear` で削除、という一連のワークフローが正常に動作すること
   - **エラー時の終了コード**: 不正な引数やDB不在時に非ゼロの終了コードが返ること
+
+  ## 追補
+
+  - **無関係な SQLite ファイル**: beautyspot の DB ではないファイルに対して `show` / `list` / `stats` がエラー終了し、ファイルの内容・テーブル構成が変わらず、`.gitignore` も作成されないこと
+  - **pandas 非依存**: pandas を import できない状態で `list` / `stats` が成功すること。`gc --force` が孤立 blob を実際に削除すること
+  - **ダッシュボードの公開範囲**: `ui` が既定で `--server.address localhost` を渡すこと。`--host` で上書きできること
+
+  ## 追補: `skill` サブコマンド
+
+  `tests/integration/cli/test_skill_cli.py` で検証する。
+
+  - **インストール**: `skill install` が同梱スキルを `./.claude/skills/beautyspot/` にコピーすること。`--user` / `--target` で配置先が変わること。両方の指定は終了コード 2 になること
+  - **上書きしない**: 手元で編集したファイルは `--force` 無しでは変更されず、終了コード 1 になること。`--force` で同梱版に戻ること
+  - **冪等・非破壊**: 再実行で何も書き込まないこと。配置先にある無関係なファイルが残ること
+  - **表示**: `skill show` がフロントマターを除いた 1 つの Markdown を出力し、`--brief` でリファレンスを含めないこと。`skill path` が同梱スキルのディレクトリを指すこと

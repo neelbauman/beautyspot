@@ -6,13 +6,13 @@ header: |
   SHA-256 キャッシュキーテスト
 level: 2.4
 links:
-- SPEC004: 58AeddH_j7gjCn9-8xTxEKnQm3JF2RLGX5VGYrBJEKM=
+- SPEC004: U6JoEwhF09yym46qGnp3Blj-tZR74GHhq9nqkMwr-o0=
 normative: true
 ref: ''
 references:
 - path: tests/unit/test_cachekey.py
   type: file
-reviewed: bGcNdbcUu-3JzOoAvW--5Skr0S-nIhQG85q5dr3Wyto=
+reviewed: 6_6AHkiZq8TICveryfmX8i5WKWkUE2BFtlb85FELB1U=
 text: |
   ## 目的
 
@@ -24,3 +24,7 @@ text: |
   - **一意性**: 異なる引数から異なるキーが生成されること（衝突しないこと）
   - **構造**: キーが `module.qualname` 形式の func_identifier を含む正しい構造であること
   - **version 反映**: version 文字列がキーに含まれ、version 変更でキーが変わること
+
+  ## 追補
+
+  - **フォールバックの廃止**: 循環参照を含む引数に対して、`str()` ベースのキーではなく `KeyGenerationError` が送出されること（`RecursionError` がそのまま漏れないこと）

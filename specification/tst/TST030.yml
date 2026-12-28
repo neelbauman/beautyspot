@@ -1,0 +1,30 @@
+active: true
+derived: false
+group: ''
+groups:
+- DB
+header: |
+  SQLite スキーマ・ワークスペース初期化・照会テスト
+level: 2.28
+links:
+- SPEC007: xoIzd1K_rBNUPpB0vv6XFeC8ATjlfOqcwG13vzNUTBI=
+- SPEC009: y_hi4JOnLQKjo3ycehXN2LokL9V4moEZDWMgBvOlroo=
+normative: true
+ref: ''
+references:
+- path: tests/integration/storage/test_sqlite_schema.py
+  type: file
+reviewed: 33eGsReUSuhrjEGi7kEOoc4ZvWBSnDXGu0ap7mNwBeY=
+test_level: integration
+text: |
+  ## 目的
+
+  新規作成した DB の状態（インデックス）、利用者のディレクトリやファイルを意図せず変更しないこと、および CLI が依存する pandas 非依存の照会を検証する。
+
+  ## 検証観点
+
+  - **インデックス**: 新規作成した DB、および旧スキーマから開いた DB に、`idx_func_identifier` / `idx_expires_at` / `idx_updated_at` が存在すること。`updated_at` の無い古いテーブルでも初期化が失敗しないこと
+  - **`.gitignore`**: 新しく作成したディレクトリには書き込み、既存のディレクトリには書き込まないこと（`SQLiteTaskDB` と `LocalStorage` の両方）
+  - **`is_task_db`**: 無関係な SQLite ファイル・SQLite でないファイル・存在しないパスに対して `False` を返し、対象ファイルを変更しないこと
+  - **`get_task_summaries`**: `result_data` 本体を含めず、バイト数を返すこと。フィルタが件数制限の前に適用されること。LIKE のワイルドカードが文字として扱われること
+  - **`get_stats`**: 全件を対象に正しく集計されること。空の DB で動作すること

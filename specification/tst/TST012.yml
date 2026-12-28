@@ -6,13 +6,13 @@ header: |
   MsgpackSerializer テスト
 level: 2.12
 links:
-- SPEC012: IlEEyNoh-5i97xTY3u_oOqlcEp8ud-AmBaT-2xG7m78=
+- SPEC012: RSpuxr_bxNF9Sv8lgAduEc2N2WPSRIQTL6F-SSk20x0=
 normative: true
 ref: ''
 references:
 - path: tests/unit/test_serializer.py
   type: file
-reviewed: I5ptMCSQHQ99izx8SOs1lgNZVqUedSsg9AljNAvaVh0=
+reviewed: BHZxD7o7xzdqckGAcSf_opIUtBl2X-fch6Elh1uTjjE=
 text: |
   ## 目的
 
@@ -25,3 +25,7 @@ text: |
   - **numpy 配列**: ndarray の shape, dtype, 値が保持されること。float64 等の精度が劣化しないこと
   - **スレッドセーフ LRU キャッシュ**: サブクラス解決のキャッシュがスレッドローカルであり、複数スレッドからの同時アクセスで競合しないこと
   - **ExtType 拡張**: カスタム型が ExtType (code 0-127) で正しく登録・解決されること
+
+  ## 追補
+
+  - **非文字列キーの dict**: `int` などをキーに持つ dict（ネストしたもの、カスタム型のペイロード内のものを含む）が、保存後に元の値として復元されること (ADR-057)

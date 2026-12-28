@@ -1,0 +1,35 @@
+active: true
+derived: false
+group: ''
+groups:
+- CACHE
+header: |
+  ストリーミング（ジェネレータ関数）のキャッシュテスト
+level: 2.31
+links:
+- SPEC001: MOcya38I6pvE0Js9eAhj4UvNwuSCtKVY_3SE2KNXXIk=
+- SPEC003: Vu2gizTHAKVhOLvRK0W15AL-w8UALJXIyMuzyx5u1dk=
+normative: true
+ref: ''
+references:
+- path: tests/scenarios/test_streaming.py
+  type: file
+reviewed: ZQEUYNSnmfxVGj_VzVR8Zl-HAvsLthyAv28b9zJqwG4=
+test_level: acceptance
+text: |
+  ## 目的
+
+  ストリーミング（ADR-060）について、「流しながら蓄積し、正常に完了したときだけ保存する」ことを検証する。不完全な応答を完全な応答としてキャッシュすることは、誤った結果を返すことと同じであるため、保存しない条件を重点的に固定する。
+
+  ## 検証観点
+
+  - **再生**: 最後まで読み切ったストリームが保存され、2 回目は関数を実行せずに同じ要素が再生されること。引数が異なれば別のエントリになること
+  - **逐次性**: 初回でも、全体の完了を待たずに要素を 1 つずつ受け取れること
+  - **要素の復元**: `Iterator[T]` / `AsyncIterator[T]` の `T` に従って要素が復元され、初回と再生時で等しいこと
+  - **保存しない条件**: 途中で読むのをやめた場合・例外で終了した場合・非同期タスクがキャンセルされた場合に保存されず、次回は再実行されること。元のジェネレータが閉じられること
+  - **空のストリーム**: 要素が 0 個のストリームも保存されること
+  - **フック**: `on_cache_miss` / `on_cache_hit` が要素のリストを受け取ること
+  - **レート制限**: `mark`（外側）と `consume`（内側）の組み合わせで、再生時にトークンを消費しないこと
+  - **キーにできない引数**: 警告付きで、キャッシュせずにストリームが流れること
+  - **保存できない要素**: 黙って捨てず、`SerializationError` になること
+  - **関数の種別の保持**: ラップ後も `isgeneratorfunction` / `isasyncgenfunction` が真であること

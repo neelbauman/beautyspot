@@ -377,3 +377,33 @@ def test_mro_no_match_raises_serialization_error():
 
     assert "is not serializable" in str(exc_info.value)
     assert "CompletelyUnregistered" in str(exc_info.value)
+
+
+# --- 非文字列キーの dict (ADR-057) ---
+
+
+def test_dict_with_non_string_keys_roundtrips():
+    """int などをキーに持つ dict を復元できること。
+
+    msgpack の既定 (strict_map_key=True) では、保存は成功するのに読み出しで
+    必ず失敗する。その結果、そのような値を返す関数は永久にキャッシュミスしていた。
+    """
+    serializer = MsgpackSerializer()
+    value = {1: "a", 2: {3: "nested"}, "s": [{4: 5}]}
+
+    assert serializer.loads(serializer.dumps(value)) == value
+
+
+def test_non_string_keys_inside_custom_type_payload_roundtrip():
+    serializer = MsgpackSerializer()
+
+    class Table:
+        def __init__(self, rows):
+            self.rows = rows
+
+    serializer.register(Table, 42, lambda t: t.rows, lambda rows: Table(rows))
+
+    restored = serializer.loads(serializer.dumps(Table({1: "a", 2: "b"})))
+
+    assert isinstance(restored, Table)
+    assert restored.rows == {1: "a", 2: "b"}

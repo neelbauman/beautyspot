@@ -1,0 +1,30 @@
+active: true
+derived: false
+group: ''
+groups:
+- CACHE
+header: |
+  README コード例の実行テスト
+level: 2.29
+links:
+- SPEC001: MOcya38I6pvE0Js9eAhj4UvNwuSCtKVY_3SE2KNXXIk=
+normative: true
+ref: ''
+references:
+- path: tests/scenarios/test_readme_examples.py
+  type: file
+- path: README.md
+  type: file
+reviewed: n9bNJr1ywKCqM310HLCTH9D6DBZbS9iNW4fsDAy7eCs=
+test_level: acceptance
+text: |
+  ## 目的
+
+  README は利用者が最初に実行するコードである。改名済みの引数や存在しない属性が残り、Quick Start が動かない状態になることを防ぐ（ADR-058「信頼の可視化」）。
+
+  ## 検証観点
+
+  - **実行可能性**: README 中のすべての `python` コードブロックが、現在の公開 API でエラーなく実行できること
+  - **非推奨 API を含まない**: 実行時に `DeprecationWarning` が出ないこと
+  - **例がキャッシュされる**: 実行時に `CacheBypassWarning` が出ないこと（例示した呼び出しが実際にキャッシュ対象であること）
+  - **隔離**: 既定の保存先（`./.beautyspot`）が一時ディレクトリに作成され、リポジトリを汚さないこと

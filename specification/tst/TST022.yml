@@ -6,13 +6,13 @@ header: |
   ファクトリ関数・DI テスト
 level: 2.22
 links:
-- SPEC022: uTTSZDLc3XfPf_yuIMvsokNwcX6rHAvtFaUBk4Gdztk=
+- SPEC022: AAow7kHxEPEVzeWRExidC6Is1CKby8nFjMpcJYPr_Yo=
 normative: true
 ref: ''
 references:
 - path: tests/integration/core/test_dependency_injection.py
   type: file
-reviewed: TUmqUimhuPKIyFpAYxeDZk_XpHa_o2AOFyw3mHi6YI4=
+reviewed: Ble4njDc0rGPRJNv52Wo35B6HYA0VwVixWohafb65cY=
 text: |
   ## 目的
 
@@ -20,7 +20,7 @@ text: |
 
   ## 検証観点
 
-  - **デフォルト構成**: 引数未指定時に `SQLiteTaskDB`, `LocalStorage`, `MsgpackSerializer`, `TokenBucket`, `WarningOnlyPolicy` が自動注入されること。ワークスペースディレクトリ（`.beautyspot/`）が自動作成されること
+  - **デフォルト構成**: 引数未指定時に `SQLiteTaskDB`, `LocalStorage`, `MsgpackSerializer`, `TokenBucket`（GCRA）, `ThresholdStoragePolicy` が自動注入されること (ADR-059)。ワークスペースディレクトリ（`.beautyspot/`）が自動作成されること
   - **カスタム DB 注入**: `TaskDBBase` / `TaskDBCore` プロトコル準拠のカスタムDBを `db=` で注入し、正常にキャッシュ操作が行えること
   - **カスタム Storage 注入**: `BlobStorageBase` 準拠のモック Storage を `storage_backend=` で注入し、Blob保存が委譲されること
   - **カスタム Serializer 注入**: `SerializerProtocol` 準拠のカスタム Serializer を注入し、シリアライズ処理が差し替わること

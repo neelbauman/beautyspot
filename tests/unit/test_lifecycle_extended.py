@@ -67,8 +67,7 @@ class TestResolveWithFallback:
         assert result == timedelta(hours=1)
 
     def test_no_match_returns_default_retention(self):
-        """どちらにもマッチしない場合はデフォルト保持期間(30d)を返すこと"""
-        from datetime import timedelta
+        """どちらにもマッチしない場合は、既定で無期限 (None) を返すこと (ADR-059)"""
 
         rules = [
             Rule(pattern="specific_module.*", retention="1d"),
@@ -79,7 +78,7 @@ class TestResolveWithFallback:
             func_identifier="other_module.func",
             func_name="func",
         )
-        assert result == timedelta(days=30)
+        assert result is None
 
     def test_identifier_match_wins_over_name_match(self):
         """同じルールセットで identifier と name の両方がマッチする場合、identifier が優先"""

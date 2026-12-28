@@ -1,0 +1,27 @@
+active: true
+derived: false
+group: ''
+groups:
+- HERD
+header: |
+  Thundering Herd 中断非伝播テスト
+level: 2.26
+links:
+- SPEC023: 7WGYrCKvOMhz95Sutg_olawOj6_bEKqkdo6YMmlsYzU=
+normative: true
+ref: ''
+references:
+- path: tests/integration/core/test_herd_cancellation.py
+  type: file
+reviewed: eFT8SbbbjR-JxfaHkodfYQYUKWEm6JE_lBVa5zwBT4M=
+test_level: integration
+text: |
+  ## 目的
+
+  実行者の中断（キャンセル等）は関数の結果ではない。これを待機者と共有すると、Web アプリでクライアント 1 件が切断しただけで、同じキーを待つ無関係なリクエストがすべて失敗する。中断が待機者へ伝染しないことを検証する。
+
+  ## 検証観点
+
+  - **非同期のキャンセル**: 実行中のタスクをキャンセルしても、同じキーの待機者は `CancelledError` にならず、速やかに（Herd のタイムアウトを待たずに）自分で再実行して結果を得ること
+  - **通常の例外は共有**: `Exception` は従来どおり待機者に共有され、関数は 1 回しか実行されないこと
+  - **同期の中断**: 実行スレッドが `Exception` ではない `BaseException` で終了しても、待機スレッドはそれを受け取らず、自分で実行して結果を得ること

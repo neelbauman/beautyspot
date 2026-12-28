@@ -1,0 +1,32 @@
+active: true
+derived: false
+group: ''
+groups:
+- KEY
+header: |
+  キャッシュの同一性テスト (fail closed・関数の識別)
+level: 2.25
+links:
+- SPEC001: MOcya38I6pvE0Js9eAhj4UvNwuSCtKVY_3SE2KNXXIk=
+- SPEC004: U6JoEwhF09yym46qGnp3Blj-tZR74GHhq9nqkMwr-o0=
+- SPEC005: jTeBz9UMP2MZLeDqEbAVA91QoZvhsG9CowoeGNiTD_s=
+normative: true
+ref: ''
+references:
+- path: tests/scenarios/test_key_identity.py
+  type: file
+reviewed: _MkE_80EegBzPY-Bser_kedyHePjz9fVtcHCuukzy5c=
+test_level: acceptance
+text: |
+  ## 目的
+
+  キャッシュが起こしうる最悪の失敗は、別の入力に対する結果を黙って返すことである。過去に再現した「違う入力が同じキーになる」「同じ入力が違うキーになる」事例を回帰テストとして固定し、ADR-055 / ADR-056 の決定が守られていることを利用者の視点で検証する。
+
+  ## 検証観点
+
+  - **関数の識別**: 同じスコープの異なる lambda がキャッシュを共有しないこと。本体が同じ lambda は共有すること。クロージャの捕捉値（プリミティブ）が異なる再 `mark` で `AmbiguousFunctionIdentityWarning` が出ること。オブジェクトを捕捉するだけの再定義では警告しないこと
+  - **callable の引数**: モジュールレベルの関数・`functools.partial`・束縛メソッドが、内容に応じて区別されること
+  - **fail closed**: lambda・ストリーム・ロック・object 配列・ジェネレータに対して `KeyGenerationError` が送出されること
+  - **迂回と厳格モード**: キーを作れない呼び出しが、`CacheBypassWarning` を出して毎回実行され、正しい結果を返すこと（同期・非同期）。`strict_keys=True` では例外になること。`KeyGen.ignore` で除外すればキャッシュが効くこと。エラーメッセージに引数名が含まれること
+  - **安定性**: `Path` のキーが使用の前後で変わらないこと。pandas のオブジェクトが内容でキーになること。値とその文字列表現が衝突しないこと。64 ビットを超える整数が区別されること
+  - **オプション検証**: `mark` の未知の引数が `TypeError` になること。旧名 `wait` / `default_wait` が警告付きで `save_sync` として動作すること

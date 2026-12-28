@@ -1,0 +1,31 @@
+active: true
+derived: false
+group: ''
+groups:
+- BGIO
+header: |
+  リソースの所有権と保存完了の可視化テスト
+level: 2.27
+links:
+- SPEC015: cfJuXrucdWK3GaTjjm6YWPbygRszPwOTsPq63a_zzAw=
+- SPEC022: AAow7kHxEPEVzeWRExidC6Is1CKby8nFjMpcJYPr_Yo=
+normative: true
+ref: ''
+references:
+- path: tests/integration/core/test_resource_lifecycle.py
+  type: file
+reviewed: QLlSJ5D7YWT0R33Z7HV6_JYPx-x-t9OcHkcpETIY-PI=
+test_level: integration
+text: |
+  ## 目的
+
+  「作った者が片付ける」という所有権の原則（ADR-050）と、保存が完了していない状態・失敗を隠さないことを検証する。長時間動くプロセスや、Spot を繰り返し生成するテスト・ノートブックでのスレッドリークを防ぐ。
+
+  ## 検証観点
+
+  - **所有する DB の停止**: 既定の DB は `spot.shutdown()` でライタースレッドごと停止すること。Spot を破棄しただけでもスレッドが残り続けないこと
+  - **注入された DB は停止しない**: `db=` で渡した DB は `shutdown()` 後も動作し、別の Spot から使えること
+  - **`cache=` の扱い**: `cache=` を渡したとき、既定のワークスペース（`.beautyspot/`）を作成せず、DB を所有しないこと
+  - **完了の通知**: `flush()` が完了時に `True`、制限時間内に終わらなければ `False` を返すこと。`with spot:` の終了時に未完了なら警告がログに残ること
+  - **ログの可視性**: ライブラリのロガーに `NullHandler` が付いていないこと
+  - **後方互換**: `shutdown(wait=...)` が警告付きで動作すること

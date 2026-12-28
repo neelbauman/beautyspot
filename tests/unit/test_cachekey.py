@@ -4,6 +4,7 @@ import pytest
 import numpy as np
 from dataclasses import dataclass
 from beautyspot.cachekey import KeyGen, canonicalize
+from beautyspot.exceptions import KeyGenerationError
 
 
 # --- Helper Classes for Testing ---
@@ -155,13 +156,15 @@ def test_mixed_types_sorting():
         pytest.fail("KeyGen raised TypeError on mixed type sorting.")
 
 
-def test_circular_reference_fallback():
-    """循環参照がある場合もクラッシュせず、フォールバックで動作するか"""
+def test_circular_reference_is_unkeyable():
+    """循環参照は安定したキーを作れないため、KeyGenerationError になること。
+
+    以前は str(d) にフォールバックしていたが、str() 表現は内容を正確に表さない
+    (省略表示・アドレス) ため、誤ったキャッシュヒットの原因になりうる (ADR-055)。
+    RecursionError がそのまま漏れないことも確認する。
+    """
     d = {}
     d["self"] = d  # 循環参照
 
-    # RecursionErrorにならずにハッシュが返ること
-    # (実装上は str(d) にフォールバックするはず)
-    key = KeyGen._default((d,), {})
-    assert isinstance(key, str)
-    assert len(key) == 64  # SHA-256 hex digest length
+    with pytest.raises(KeyGenerationError):
+        KeyGen._default((d,), {})

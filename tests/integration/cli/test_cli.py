@@ -646,3 +646,120 @@ def test_prune_without_clean(temp_db_with_blobs: tuple[Path, Path]):
 
     # 4. Blob file should NOW be gone
     assert not (blob_dir / "referenced.bin").exists()
+
+
+# =============================================================================
+# Robustness: foreign databases, pandas-free operation, dashboard binding
+# =============================================================================
+
+
+@pytest.fixture
+def real_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """bs.Spot の既定レイアウトで実データを作り、孤立 blob を 1 つ含むワークスペース。"""
+    import os
+    import time
+
+    import beautyspot as bs
+
+    monkeypatch.chdir(tmp_path)
+    spot = bs.Spot(name="demo", save_blob=True)
+
+    @spot.mark
+    def compute(x):
+        return "x" * 10
+
+    compute(1)
+    compute(2)
+
+    db_path = tmp_path / ".beautyspot" / "demo.db"
+    blob_dir = tmp_path / ".beautyspot" / "blobs" / "demo"
+    with sqlite3.connect(db_path) as conn:
+        cache_key, location = conn.execute(
+            "SELECT cache_key, result_value FROM tasks LIMIT 1"
+        ).fetchone()
+    spot.cache.db.delete(cache_key)  # DB 行だけ消して blob を孤立させる
+    old = time.time() - 3600
+    os.utime(blob_dir / location, (old, old))
+    spot.shutdown()
+    return tmp_path
+
+
+@pytest.fixture
+def without_pandas(monkeypatch: pytest.MonkeyPatch):
+    """`pip install beautyspot` (extras なし) の環境を模擬する。"""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pandas", None)
+
+
+def test_read_only_commands_refuse_foreign_sqlite_files(tmp_path: Path):
+    """無関係な SQLite ファイルを指定しても、そのファイルを変更しないこと。"""
+    foreign_dir = tmp_path / "foreign"
+    foreign_dir.mkdir()
+    foreign = foreign_dir / "app.db"
+    with sqlite3.connect(foreign) as conn:
+        conn.execute("CREATE TABLE users (id INTEGER)")
+    before = foreign.read_bytes()
+
+    for args in (["show", str(foreign), "abc"], ["list", str(foreign)], ["stats", str(foreign)]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 1
+        assert "Not a beautyspot database" in result.stdout
+
+    assert foreign.read_bytes() == before
+    with sqlite3.connect(foreign) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert tables == {"users"}
+    assert not (foreign_dir / ".gitignore").exists()
+
+
+def test_list_and_stats_work_without_pandas(real_workspace: Path, without_pandas):
+    result = runner.invoke(app, ["list", ".beautyspot/demo.db"])
+    assert result.exit_code == 0, result.stdout
+    assert "compute" in result.stdout
+
+    result = runner.invoke(app, ["stats", ".beautyspot/demo.db"])
+    assert result.exit_code == 0, result.stdout
+    assert "Total Tasks" in result.stdout
+
+
+def test_gc_cleans_orphan_blobs_without_pandas(real_workspace: Path, without_pandas):
+    """pandas が無い環境でも、gc が孤立 blob の掃除を黙ってスキップしないこと。"""
+    blob_dir = real_workspace / ".beautyspot" / "blobs" / "demo"
+    assert len(list(blob_dir.glob("*.bin"))) == 2
+
+    result = runner.invoke(app, ["gc", "--force"])
+
+    assert result.exit_code == 0, result.stdout
+    assert len(list(blob_dir.glob("*.bin"))) == 1
+
+
+def test_list_filter_reports_no_match(temp_db: Path):
+    result = runner.invoke(app, ["list", str(temp_db), "--func", "no_such_function"])
+    assert result.exit_code == 0
+    assert "No tasks found for function" in result.stdout
+
+
+@patch("beautyspot.cli.subprocess.run")
+@patch("beautyspot.cli._is_port_in_use", return_value=False)
+def test_ui_binds_to_localhost_by_default(
+    mock_port_check: MagicMock, mock_run: MagicMock, temp_db: Path
+):
+    """認証のないダッシュボードを、既定でネットワークに公開しないこと。"""
+    result = runner.invoke(app, ["ui", str(temp_db)])
+    assert result.exit_code == 0
+
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index("--server.address") + 1] == "localhost"
+
+
+@patch("beautyspot.cli.subprocess.run")
+@patch("beautyspot.cli._is_port_in_use", return_value=False)
+def test_ui_host_can_be_overridden(
+    mock_port_check: MagicMock, mock_run: MagicMock, temp_db: Path
+):
+    result = runner.invoke(app, ["ui", str(temp_db), "--host", "0.0.0.0"])
+    assert result.exit_code == 0
+
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index("--server.address") + 1] == "0.0.0.0"

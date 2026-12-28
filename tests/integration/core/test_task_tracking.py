@@ -3,6 +3,7 @@ import pytest
 from unittest.mock import MagicMock
 from beautyspot import Spot
 from beautyspot.db import SQLiteTaskDB
+from beautyspot.serializer import MsgpackSerializer
 
 
 @pytest.fixture
@@ -24,7 +25,9 @@ def spot_with_slow_storage(tmp_path):
         name="tracking_test",
         db=SQLiteTaskDB(db_path),
         storage_backend=slow_storage,
-        serializer=MagicMock(),  # デコード不要のためモックでOK
+        # 呼び出し元へ返る値は「保存形式から復元した値」なので (ADR-059)、
+        # モックではなく実際に往復できるシリアライザを使う。
+        serializer=MsgpackSerializer(),
         save_sync=False,
         save_blob=True,
     )

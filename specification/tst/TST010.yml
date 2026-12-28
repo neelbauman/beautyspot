@@ -6,13 +6,13 @@ header: |
   S3Storage テスト
 level: '2.10'
 links:
-- SPEC010: qKU71DbnW8wbfPnwNjLESWCRSLjdlaWJZh1eYmbZ-ug=
+- SPEC010: IcSTrxAI5w8E5jjT7E3Ewndeds64u8zcJG3hgdQY8u0=
 normative: true
 ref: ''
 references:
 - path: tests/integration/storage/test_s3.py
   type: file
-reviewed: Qje9AZAixftpVk25RL575qudx7-oB68jmdPhbAJrWvk=
+reviewed: qTk5zw7iB2JC9xOnS_8ozrlKgTfnCR93LwMuU1kIWEk=
 text: |
   ## 目的
 
@@ -23,4 +23,6 @@ text: |
   - **基本CRUD**: S3互換ストレージへの `save` / `load` / `delete` / `list_keys` が正しく動作すること
   - **オプショナル依存ガード**: boto3 がインストールされていない環境で `import` 時にわかりやすいエラーメッセージが表示されること
   - **エラーハンドリング**: バケット不在、権限不足、ネットワークエラー時に適切な例外が送出されること
-  - **注記**: boto3 のモック戦略（moto 等）を使用したテストの実装を推奨
+  - **GC の範囲**: `list_keys()` が、設定した prefix の直下にある `.bin` オブジェクトだけを返すこと。兄弟プレフィックス（`exp` に対する `exp2/`、`exp-prod/`）、サブフォルダ配下、`.bin` 以外のオブジェクトを返さないこと。`MaintenanceService.clean_garbage()` が、それらを削除しないこと
+  - **問い合わせ**: 一覧取得の Prefix が末尾スラッシュ付きであること。複数ページに分かれても正しく列挙できること
+  - **注記**: boto3 クライアントを最小限のスタブに差し替えて検証する（外部ネットワーク・追加の依存なし）

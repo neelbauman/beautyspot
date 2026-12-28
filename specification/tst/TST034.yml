@@ -1,0 +1,33 @@
+active: true
+derived: false
+group: ''
+groups:
+- CLI
+header: |
+  同梱スキルの整合性テスト
+level: 2.32
+links:
+- SPEC021: rlsQp3-p0d-H_25Or8qnpH6z0OVS5g9fKmjJY47F4Vk=
+normative: true
+ref: ''
+references:
+- path: tests/scenarios/test_agent_skill.py
+  type: file
+- path: src/beautyspot/skills/beautyspot/SKILL.md
+  type: file
+- path: src/beautyspot/skills/beautyspot/reference.md
+  type: file
+reviewed: DzHNy0O_rSW_bOy8J-YqjkWVuu7Gg1eCvrJ_HRMYKBc=
+test_level: acceptance
+text: |
+  ## 目的
+
+  同梱スキルは、コーディングエージェントが利用者のコードを書くときの拠り所になる。内容が現在の API とずれていると、誤ったコードが量産される。スキルの内容が実装と一致し続けることを検証する。
+
+  ## 検証観点
+
+  - **コード例の実行**: `SKILL.md` と `reference.md` の `python` コードブロックがすべて、現在の公開 API でエラーなく実行できること。`DeprecationWarning` と `CacheBypassWarning` が出ないこと
+  - **フロントマター**: `name` が `beautyspot` であること。`description` が一覧表示の上限（1,536 文字）に収まること。`SKILL.md` が 500 行未満であること
+  - **リンク**: スキル内の相対リンクとアンカーが、同梱されているファイルと見出しを指していること
+  - **非推奨名の一覧**: `reference.md` の「Deprecated names」に載っている旧名が、実際に受け付けられる引数であること
+  - **プラグインのマニフェスト**: `.claude-plugin/plugin.json` の `skills` が同梱スキルのディレクトリを指し、`marketplace.json` のエントリと名前が一致すること

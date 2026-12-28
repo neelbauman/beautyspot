@@ -6,13 +6,17 @@ header: |
   LocalStorage テスト
 level: 2.9
 links:
-- SPEC009: GEsLrkKnEbxR9Z3uZlN71ndIP-FE5IZveDM-SC3OW2A=
+- SPEC009: y_hi4JOnLQKjo3ycehXN2LokL9V4moEZDWMgBvOlroo=
 normative: true
 ref: ''
 references:
-- path: tests/integration/storage/test_local.py
+- path: tests/integration/storage/test_workspace.py
   type: file
-reviewed: K7Msyu5C0otfO474-EW_suuYv-cmwHsoP8Yk8YyCBw0=
+- path: tests/integration/storage/test_storage_concurrent_write.py
+  type: file
+- path: tests/integration/storage/test_tmp_cleanup.py
+  type: file
+reviewed: DhoesCe4wCZ2D2ClY-hI5n1reOugNgpECH2-bxaNKmo=
 text: |
   ## 目的
 
