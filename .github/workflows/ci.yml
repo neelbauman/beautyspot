@@ -45,7 +45,7 @@ jobs:
         run: uv run pytest
 
   minimal-install:
-    # extras なし (pandas / boto3 / streamlit なし) でも import と基本動作ができること
+    # extras なし (msgpack だけ) で、import・基本動作・CLI が動くこと (ADR-061)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +62,18 @@ jobs:
           uv pip install --python .venv-min/bin/python .
           cd "$(mktemp -d)"
           "$GITHUB_WORKSPACE/.venv-min/bin/python" - <<'PY'
+          import importlib.util
+          import sys
+
+          # 必須の依存が増えていないこと
+          unexpected = [
+              name
+              for name in ("typer", "rich", "click", "numpy", "pandas", "pyarrow", "boto3", "streamlit")
+              if importlib.util.find_spec(name) is not None
+          ]
+          if unexpected:
+              sys.exit(f"unexpected packages in a minimal install: {unexpected}")
+
           import beautyspot as bs
 
           spot = bs.Spot("ci_smoke")
@@ -75,6 +87,8 @@ jobs:
           PY
           "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" list .beautyspot/ci_smoke.db
           "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" stats .beautyspot/ci_smoke.db
+          "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" --version
+          "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" gc --dry-run
           # 同梱スキルが wheel に含まれ、インストールできること
           "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" skill install
           test -f .claude/skills/beautyspot/SKILL.md
