@@ -11,17 +11,17 @@
         <link rel="canonical" href="https://neelbauman.github.io/beautyspot/guides/cli/">
       
       
-        <link rel="prev" href="../rate_limiting/">
+        <link rel="prev" href="../lifecycle/">
       
       
-        <link rel="next" href="../../reference/cache/">
+        <link rel="next" href="../agent_skill/">
       
       
         
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.4">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
 
@@ -53,7 +53,7 @@
     
       <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -78,7 +78,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#cli-dashboard-guide" class="md-skip">
+        <a href="#cli-dashboard" class="md-skip">
           Skip to content
         </a>
       
@@ -311,342 +311,6 @@
       
   
   
-  
-  
-    
-    
-    
-    
-    
-    <li class="md-nav__item md-nav__item--nested">
-      
-        
-        
-          
-        
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
-        
-          
-          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
-            
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Cookbooks
-  
-
-    
-  </span>
-  
-  
-
-            <span class="md-nav__icon md-icon"></span>
-          </label>
-        
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3">
-            <span class="md-nav__icon md-icon"></span>
-            
-  
-    Cookbooks
-  
-
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/custom_types/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Custom Types
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/imperative_caching/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Imperative Caching
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/key_generation/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Advanced Key Generation
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/cloud_storage/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Cloud Storage
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/task_serializer/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Task-specific Serializers
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/web_scraping/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Web Scraping
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/ml_pipelines/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    ML Pipelines
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/web_apps/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Web Applications (FastAPI)
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/llm_apps/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    LLM Ecosystem
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../cookbooks/testing/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Testing
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
     
   
   
@@ -660,10 +324,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
         
           
-          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
             
   
   
@@ -681,8 +345,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_4">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -706,7 +370,7 @@
   <span class="md-ellipsis">
     
   
-    Caching Strategy
+    キャッシュキーの仕組み
   
 
     
@@ -734,7 +398,7 @@
   <span class="md-ellipsis">
     
   
-    Data Serialization
+    戻り値の保存と復元
   
 
     
@@ -755,42 +419,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../lifecycle/" class="md-nav__link">
+      <a href="../streaming/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    Data Lifecycle
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../custom_backend/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Custom Backends (DI)
+    ストリーミング
   
 
     
@@ -819,6 +455,34 @@
     
   
     Rate Limiting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lifecycle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data Lifecycle
   
 
     
@@ -899,22 +563,44 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#dashboard-ui" class="md-nav__link">
+  <a href="#_1" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Dashboard (UI)
+        確認する
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Dashboard (UI)">
+    <nav class="md-nav" aria-label="確認する">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#basic-usage" class="md-nav__link">
+  <a href="#list" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Basic Usage
+        list — 一覧
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#show-1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        show — 1 件の詳細
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        stats — 統計
       
     </span>
   </a>
@@ -927,22 +613,22 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        メンテナンスとクリーンアップ
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="メンテナンスとクリーンアップ">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
   <a href="#_2" class="md-nav__link">
     <span class="md-ellipsis">
       
-        コマンドの役割分担
+        削除する
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="削除する">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#clear" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        clear — まとめて削除
       
     </span>
   </a>
@@ -950,10 +636,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#1-gc" class="md-nav__link">
+  <a href="#prune" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. ガベージコレクション (gc)
+        prune — 古い結果を削除
       
     </span>
   </a>
@@ -961,10 +647,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#2-prune" class="md-nav__link">
+  <a href="#gc" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2. 古いタスクの手動削除 (prune)
+        gc — 期限切れと孤立ファイルの掃除
       
     </span>
   </a>
@@ -972,10 +658,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#3-clean" class="md-nav__link">
+  <a href="#clean" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. 孤立ファイルのクリーンアップ (clean)
+        clean — 孤立ファイルの修復
       
     </span>
   </a>
@@ -987,10 +673,362 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#dashboard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dashboard
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        コーディングエージェント向けスキル
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        スクリプトから使う
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        その他
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent_skill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Coding Agent との連携
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cookbooks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Cookbooks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/llm_apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM Applications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/web_apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web Applications (FastAPI)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/web_scraping/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web Scraping
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/imperative_caching/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Imperative Caching
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/key_generation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced Key Generation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/custom_types/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Custom Types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/ml_pipelines/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data & ML Pipelines
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -1030,7 +1068,7 @@
   <span class="md-ellipsis">
     
   
-    Reference
+    Advanced
   
 
     
@@ -1043,6 +1081,146 @@
         
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom_backend/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    保存先や部品の差し替え
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/cloud_storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cookbooks/task_serializer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task-specific Serializers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1367,6 +1545,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/restore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/storage/" class="md-nav__link">
         
   
@@ -1440,10 +1646,10 @@
         
           
         
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_7" >
         
           
-          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
             
   
   
@@ -1461,8 +1667,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_6">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1479,6 +1685,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../design_decisions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design Decisions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../philosophy/" class="md-nav__link">
         
   
@@ -1487,6 +1721,34 @@
     
   
     Philosophy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ROADMAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
   
 
     
@@ -1562,22 +1824,44 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#dashboard-ui" class="md-nav__link">
+  <a href="#_1" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Dashboard (UI)
+        確認する
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Dashboard (UI)">
+    <nav class="md-nav" aria-label="確認する">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#basic-usage" class="md-nav__link">
+  <a href="#list" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Basic Usage
+        list — 一覧
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#show-1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        show — 1 件の詳細
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        stats — 統計
       
     </span>
   </a>
@@ -1590,22 +1874,22 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        メンテナンスとクリーンアップ
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="メンテナンスとクリーンアップ">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
   <a href="#_2" class="md-nav__link">
     <span class="md-ellipsis">
       
-        コマンドの役割分担
+        削除する
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="削除する">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#clear" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        clear — まとめて削除
       
     </span>
   </a>
@@ -1613,10 +1897,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#1-gc" class="md-nav__link">
+  <a href="#prune" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. ガベージコレクション (gc)
+        prune — 古い結果を削除
       
     </span>
   </a>
@@ -1624,10 +1908,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#2-prune" class="md-nav__link">
+  <a href="#gc" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2. 古いタスクの手動削除 (prune)
+        gc — 期限切れと孤立ファイルの掃除
       
     </span>
   </a>
@@ -1635,10 +1919,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#3-clean" class="md-nav__link">
+  <a href="#clean" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. 孤立ファイルのクリーンアップ (clean)
+        clean — 孤立ファイルの修復
       
     </span>
   </a>
@@ -1647,6 +1931,50 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dashboard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dashboard
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        コーディングエージェント向けスキル
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        スクリプトから使う
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        その他
+      
+    </span>
+  </a>
   
 </li>
       
@@ -1670,92 +1998,145 @@
   
 
 
-<h1 id="cli-dashboard-guide">CLI &amp; Dashboard Guide</h1>
-<p><code>beautyspot</code> は、キャッシュされたデータの閲覧や、ディスク容量を管理するためのコマンドラインツールを提供しています。</p>
-<h2 id="dashboard-ui">Dashboard (UI)</h2>
-<p>キャッシュされたタスクの実行履歴、結果、依存関係などをブラウザで視覚的に確認できます。</p>
-<h3 id="basic-usage">Basic Usage</h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>beautyspot<span class="w"> </span>ui<span class="w"> </span>&lt;path_to_db&gt;
+<h1 id="cli-dashboard">CLI &amp; Dashboard<a class="headerlink" href="#cli-dashboard" title="Permanent link">&para;</a></h1>
+<p><code>beautyspot</code> コマンドで、保存された結果の確認と整理ができます。<code>pip install beautyspot</code> だけで、追加のライブラリなしに使えます（ダッシュボードを除く）。</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>beautyspot<span class="w"> </span>--help
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>beautyspot<span class="w"> </span>&lt;command&gt;<span class="w"> </span>--help
 </code></pre></div>
-<ul>
-<li><strong><code>&lt;path_to_db&gt;</code></strong>: Spotを作成した際に指定したデータベースファイルのパス（デフォルトでは <code>.beautyspot/project_name.db</code> など）。</li>
-</ul>
-<hr />
-<h2 id="_1">メンテナンスとクリーンアップ</h2>
-<p>タスクを実行し続けると、キャッシュデータベースやストレージ容量が増加していきます。<code>beautyspot</code> はこれらを管理するために、目的別の3つのコマンドを提供しています。</p>
-<h3 id="_2">コマンドの役割分担</h3>
+<p>多くのコマンドは、最初の引数にデータベースファイルのパスを取ります。<code>bs.Spot("my_app")</code> で作成した場合、パスは <code>.beautyspot/my_app.db</code> です。</p>
+<h2 id="_1">確認する<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h2>
+<h3 id="list"><code>list</code> — 一覧<a class="headerlink" href="#list" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>beautyspot<span class="w"> </span>list<span class="w">                                   </span><span class="c1"># ワークスペース内のデータベースの一覧</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>beautyspot<span class="w"> </span>list<span class="w"> </span>.beautyspot/my_app.db<span class="w">             </span><span class="c1"># 保存された結果の一覧（新しい順に 20 件）</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>beautyspot<span class="w"> </span>list<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>-n<span class="w"> </span><span class="m">100</span><span class="w">      </span><span class="c1"># 件数を指定</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>beautyspot<span class="w"> </span>list<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>--func<span class="w"> </span>ask_llm<span class="w">   </span><span class="c1"># 関数で絞り込む</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>beautyspot Tasks (2 records)
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>Function     Cache Key  Input ID                 Version  Type         Content  Updated              Expires
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>-----------  ---------  -----------------------  -------  -----------  -------  -------------------  -------
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>app.ask_llm  0eba925a   f15e721a3790a6a12a07...  v1       DIRECT_BLOB  -        2026-12-28 15:06:41  -
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>app.ask_llm  5d911f6d   73d60b862a8887ce2297...  v1       DIRECT_BLOB  -        2026-12-28 15:06:41  -
+</code></pre></div>
+<p>日時はローカル時刻です。<code>Type</code> は保存先（<code>DIRECT_BLOB</code>: データベース内、<code>FILE</code>: blob ストレージ）を表します。</p>
+<h3 id="show-1"><code>show</code> — 1 件の詳細<a class="headerlink" href="#show-1" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>beautyspot<span class="w"> </span>show<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>3f9a2c<span class="w">      </span><span class="c1"># キャッシュキー（前方一致で可）</span>
+</code></pre></div>
+<h3 id="stats"><code>stats</code> — 統計<a class="headerlink" href="#stats" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>beautyspot<span class="w"> </span>stats<span class="w"> </span>.beautyspot/my_app.db<span class="w">            </span><span class="c1"># 関数ごとの件数とサイズ</span>
+</code></pre></div>
+<h2 id="_2">削除する<a class="headerlink" href="#_2" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th>コマンド</th>
-<th>アプローチ</th>
-<th>対象</th>
-<th>目的</th>
-<th>推奨頻度</th>
+<th>何を削除するか</th>
+<th>使う場面</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong><code>gc</code></strong></td>
-<td><strong>宣言的 (Declarative)</strong></td>
-<td>全体</td>
-<td><strong>ポリシー執行</strong>（期限切れデータの削除）とゴミ掃除</td>
-<td>定期実行 (Daily)</td>
+<td><code>clear</code></td>
+<td>すべて、または特定の関数の結果</td>
+<td>やり直したい、不要になった関数の結果を消したい</td>
 </tr>
 <tr>
-<td><strong><code>prune</code></strong></td>
-<td><strong>命令的 (Imperative)</strong></td>
-<td>タスク</td>
-<td><strong>手動介入</strong>（「30日以上前のデータ」を一括削除）</td>
-<td>必要に応じて</td>
+<td><code>prune</code></td>
+<td>指定した日数より古い結果</td>
+<td>ディスクを空けたい</td>
 </tr>
 <tr>
-<td><strong><code>clean</code></strong></td>
-<td><strong>修復 (Repair)</strong></td>
-<td>ファイル</td>
-<td><strong>整合性回復</strong>（DBにない孤立ファイルの削除）</td>
-<td>トラブル時のみ</td>
+<td><code>gc</code></td>
+<td>期限切れの結果と、孤立したファイル</td>
+<td>定期的な掃除</td>
+</tr>
+<tr>
+<td><code>clean</code></td>
+<td>データベースに記録の無い孤立ファイル</td>
+<td>異常終了の後の修復</td>
 </tr>
 </tbody>
 </table>
-<h3 id="1-gc">1. ガベージコレクション (<code>gc</code>)</h3>
-<p><code>gc</code> は、<strong>日常的なメンテナンス</strong>で使用するメインコマンドです。
-ワークスペース内の全てのデータベースをスキャンし、事前に定義されたルール（Lifecycle Policy）に従って不要なデータを削除します。</p>
-<p><strong>主な機能:</strong></p>
+<p>削除系のコマンドは、実行前に確認を求めます。<code>--force</code>（<code>-y</code>）で確認を省略できます。</p>
+<h3 id="clear"><code>clear</code> — まとめて削除<a class="headerlink" href="#clear" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>beautyspot<span class="w"> </span>clear<span class="w"> </span>.beautyspot/my_app.db<span class="w">                    </span><span class="c1"># すべて削除</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>beautyspot<span class="w"> </span>clear<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>--func<span class="w"> </span>ask_llm<span class="w">     </span><span class="c1"># 特定の関数の結果だけ削除</span>
+</code></pre></div>
+<h3 id="prune"><code>prune</code> — 古い結果を削除<a class="headerlink" href="#prune" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>beautyspot<span class="w"> </span>prune<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>--days<span class="w"> </span><span class="m">30</span><span class="w">               </span><span class="c1"># 30 日以上前の結果を削除</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>beautyspot<span class="w"> </span>prune<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>--days<span class="w"> </span><span class="m">30</span><span class="w"> </span>--dry-run<span class="w">     </span><span class="c1"># 何が削除されるかを確認するだけ</span>
+</code></pre></div>
+<p><code>clear</code> と <code>prune</code> は、既定で関連する blob ファイルも削除します（<code>--no-clean-blobs</code> で無効化）。</p>
+<h3 id="gc"><code>gc</code> — 期限切れと孤立ファイルの掃除<a class="headerlink" href="#gc" title="Permanent link">&para;</a></h3>
+<p>カレントディレクトリの <code>.beautyspot/</code> にあるすべてのデータベースを対象に、次のものを削除します。</p>
 <ol>
-<li><strong>期限切れタスクの削除</strong>: <code>@mark(retention="7d")</code> などで設定された期限を過ぎたデータを、全てのデータベースから削除します（デフォルト有効）。</li>
-<li><strong>ゾンビプロジェクトの削除</strong>: <code>.db</code> ファイルが削除され、取り残されたストレージディレクトリを削除します。</li>
+<li><code>retention</code> で指定した期限を過ぎた結果</li>
+<li>データベースが削除されて取り残された blob ディレクトリ</li>
 </ol>
-<p><strong>使用例:</strong></p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># 全てのプロジェクトをスキャンし、期限切れデータとゾンビプロジェクトを削除</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>$<span class="w"> </span>beautyspot<span class="w"> </span>gc
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="c1"># 期限切れタスクの削除は行わず、ゾンビプロジェクトの削除のみ行う</span>
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>$<span class="w"> </span>beautyspot<span class="w"> </span>gc<span class="w"> </span>--no-expired
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="c1"># 実際に削除せず、何が消えるか確認する</span>
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>$<span class="w"> </span>beautyspot<span class="w"> </span>gc<span class="w"> </span>--dry-run
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>beautyspot<span class="w"> </span>gc<span class="w">                </span><span class="c1"># 掃除を実行</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>beautyspot<span class="w"> </span>gc<span class="w"> </span>--dry-run<span class="w">      </span><span class="c1"># 何が削除されるかを確認するだけ</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>beautyspot<span class="w"> </span>gc<span class="w"> </span>--no-expired<span class="w">   </span><span class="c1"># 期限切れの削除は行わず、取り残されたディレクトリだけ削除</span>
 </code></pre></div>
-<p><strong>推奨:</strong> <code>cron</code> 等で定期実行することで、宣言した保持期間（Retention）に従ってディスク容量が自動的に管理されます。</p>
-<h3 id="2-prune">2. 古いタスクの手動削除 (<code>prune</code>)</h3>
-<p><code>prune</code> は、ポリシーに関係なく、<strong>「古いデータを一括で消したい」</strong> 場合に使用します。ディスク容量が逼迫した場合の緊急対応などに適しています。</p>
-<p><strong>例:</strong> 最終更新から30日以上経過したタスクを無条件で削除する</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>$<span class="w"> </span>beautyspot<span class="w"> </span>prune<span class="w"> </span>.beautyspot/project.db<span class="w"> </span>--days<span class="w"> </span><span class="m">30</span>
+<p>保持期間の指定方法は <a href="../lifecycle/">Data Lifecycle</a> を参照してください。</p>
+<h3 id="clean"><code>clean</code> — 孤立ファイルの修復<a class="headerlink" href="#clean" title="Permanent link">&para;</a></h3>
+<p>プロセスの異常終了などで「記録は消えたが、ファイルだけ残っている」状態になった場合に使います。通常は必要ありません。</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>beautyspot<span class="w"> </span>clean<span class="w"> </span>.beautyspot/my_app.db
 </code></pre></div>
-<ul>
-<li><strong>動作:</strong> 指定された日数より古いレコードを削除し、関連するBlobファイルも削除します。</li>
-</ul>
 <div class="admonition note">
-<p class="admonition-title">関数名フィルタについて</p>
-<p><code>--func</code> などの関数名フィルタは、<strong>完全修飾名（<code>module.qualname</code>）を優先</strong>してマッチします。
-同名関数がある場合は完全修飾名を指定してください。短い関数名も後方互換のため引き続き使えます。
-具体例は Usage Patterns の「Function Identity」セクションを参照してください: <code>docs/guides/usage_patterns.md</code>。</p>
+<p class="admonition-title">関数名の指定について</p>
+<p><code>--func</code> には、短い関数名（<code>ask_llm</code>）と完全修飾名（<code>my_package.llm.ask_llm</code>）のどちらも指定できます。
+同名の関数が複数のモジュールにある場合は、完全修飾名を指定してください。</p>
 </div>
-<h3 id="3-clean">3. 孤立ファイルのクリーンアップ (<code>clean</code>)</h3>
-<p><code>clean</code> は、<strong>ストレージの整合性を修復</strong> するための低レイヤーコマンドです。
-通常、<code>gc</code> や <code>prune</code> が自動的に整合性を保つため、頻繁に使う必要はありません。プロセスのクラッシュなどで「DBレコードは消えたが、ファイルだけ残っている」状態が発生した場合に使用します。</p>
-<p><strong>例:</strong></p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>$<span class="w"> </span>beautyspot<span class="w"> </span>clean<span class="w"> </span>.beautyspot/project.db
+<h2 id="dashboard">Dashboard<a class="headerlink" href="#dashboard" title="Permanent link">&para;</a></h2>
+<p>保存された結果を、ブラウザで確認できます。</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"beautyspot[dashboard]"</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>beautyspot<span class="w"> </span>ui<span class="w"> </span>.beautyspot/my_app.db
+</code></pre></div>
+<div class="admonition warning">
+<p class="admonition-title">ダッシュボードには認証がありません</p>
+<p>ダッシュボードからは、キャッシュされた結果の閲覧と削除ができます。そのため、既定では <code>localhost</code> でのみ待ち受けます。
+別のマシンから接続する必要がある場合は <code>--host</code> で待ち受けアドレスを指定できますが、信頼できるネットワーク内に限ってください。</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>beautyspot<span class="w"> </span>ui<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0
+</code></pre></div>
+</div>
+<p>ダッシュボードは、開発中の確認のための簡易ビューアです。<code>ui</code> 以外のコマンドは、追加の依存なしで動作します。</p>
+<h2 id="_3">コーディングエージェント向けスキル<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>beautyspot<span class="w"> </span>skill<span class="w"> </span>install<span class="w">     </span><span class="c1"># ./.claude/skills/beautyspot/ にスキルをインストール</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>beautyspot<span class="w"> </span>skill<span class="w"> </span>show<span class="w">        </span><span class="c1"># スキルの内容を標準出力に表示</span>
+</code></pre></div>
+<p>詳しくは <a href="../agent_skill/">Coding Agent との連携</a> を参照してください。</p>
+<h2 id="_4">スクリプトから使う<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>出力先:</strong> 結果は標準出力に、エラーメッセージは標準エラー出力に書かれます。</li>
+<li><strong>形式:</strong> 表は桁を揃えたプレーンテキストです。<code>grep</code> や <code>awk</code> でそのまま扱えます。色は、出力先が端末のときだけ付きます（環境変数 <code>NO_COLOR</code> で無効にできます）。</li>
+<li><strong>確認の省略:</strong> 削除系のコマンドは <code>--force</code> で確認を省略できます。入力が得られない場合（パイプや CI）は「いいえ」として扱われ、何も削除しません。</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>終了コード</th>
+<th>意味</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>成功（確認での中止、対象なしを含む）</td>
+</tr>
+<tr>
+<td>1</td>
+<td>エラー（データベースが無い、キーが見つからない、など）</td>
+</tr>
+<tr>
+<td>2</td>
+<td>使い方の誤り（未知のオプション、必須の引数の不足）</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># 例: 特定の関数のキャッシュキー（先頭 8 桁）を取り出す</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>beautyspot<span class="w"> </span>list<span class="w"> </span>.beautyspot/my_app.db<span class="w"> </span>--func<span class="w"> </span>ask_llm<span class="w"> </span><span class="p">|</span><span class="w"> </span>awk<span class="w"> </span><span class="s1">'NR&gt;3 {print $2}'</span>
+</code></pre></div>
+<h2 id="_5">その他<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>beautyspot<span class="w"> </span>version<span class="w">           </span><span class="c1"># バージョンを表示（beautyspot --version でも可）</span>
 </code></pre></div>
 
 
@@ -1806,10 +2187,10 @@
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.expand", "content.code.copy", "content.code.annotate"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.expand", "content.code.copy", "content.code.annotate"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>
