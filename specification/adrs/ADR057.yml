@@ -1,0 +1,38 @@
+active: true
+derived: false
+groups:
+- SERIAL
+header: |
+  非文字列キーの dict を復元可能にする (strict_map_key=False)
+level: 1.56
+links:
+- REQ005: FscEimnR4jaO6KqiAGfiRdioNV1LmvJO0f-_6jJzeLE=
+- SPEC012: RSpuxr_bxNF9Sv8lgAduEc2N2WPSRIQTL6F-SSk20x0=
+normative: true
+ref: ''
+reviewed: kjwbpoIqxp1U5flQQJFKbiypu5JlYZgh8MZHNItFhHE=
+status: proposed
+text: |
+  ## コンテキスト（背景）
+
+  `MsgpackSerializer.loads` は `msgpack.unpackb` を既定の `strict_map_key=True` で呼び出していた。この設定では、`str` / `bytes` 以外をキーに持つ map の復元が拒否される。
+
+  一方、`dumps` は `{1: "a"}` のような dict を問題なく保存できる。その結果、**int などをキーに持つ dict を返す関数は、保存に成功し、読み出しで必ず失敗する**。読み出しの失敗はキャッシュミスとして扱われるため、利用者からは「エラーは出ないが、毎回実行される」ように見えていた（3 回の同一呼び出しで 3 回実行されることを再現した）。
+
+  `strict_map_key=True` は、信頼できない入力に対するハッシュ衝突攻撃（hash-DoS）を緩和するための msgpack の既定値である。
+
+  ## 決定
+
+  - `unpackb` を `strict_map_key=False` で呼び出し、ハッシュ可能な任意の値をキーに持つ dict を復元できるようにする（トップレベルと、カスタム型のペイロードの両方）。
+  - タプルがリストとして復元される点（MessagePack に区別が無い）は、既知の制約として文書化する。挙動は変更しない。
+
+  ## 結果（トレードオフ）
+
+  - **メリット**: 保存できたものは読み出せる、という対称性が回復する。黙ってキャッシュが効かなくなる経路が無くなる。
+  - **デメリット**: 改ざんされたキャッシュファイルによる hash-DoS の緩和策を 1 つ手放す。ただし、キャッシュの保存先に書き込める攻撃者はそもそも任意の結果を返させることができ、脅威の水準は変わらない。ADR-008 の主眼である「読み込みで任意コードが実行されない」ことは維持される。
+
+  ## 棄却された代替案
+
+  - **保存時に非文字列キーを拒否する**: 対称性は保てるが、ごく普通の Python の値（`{1: ...}`）を返す関数がキャッシュできなくなる。
+  - **非文字列キーを文字列に変換して保存する**: 復元した値が元の値と異なる（`{1: "a"}` が `{"1": "a"}` になる）。誤った結果を返さないという方針に反する。
+  - **タプルの復元（拡張型コードの予約 + `strict_types=True`）**: 利用者が登録できる型コードの範囲と既存データの互換性に影響するため、本 ADR では扱わない。別途判断する。

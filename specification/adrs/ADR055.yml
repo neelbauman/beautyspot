@@ -1,0 +1,57 @@
+active: true
+derived: false
+groups:
+- KEY
+header: |
+  識別できない引数をキャッシュしない (fail closed なキー生成)
+level: 1.54
+links:
+- REQ002: PrBcaFLQj3Zw1OqvObmz5WBtnY-ZJaxFuc8YDRqzp7k=
+- SPEC001: MOcya38I6pvE0Js9eAhj4UvNwuSCtKVY_3SE2KNXXIk=
+- SPEC004: U6JoEwhF09yym46qGnp3Blj-tZR74GHhq9nqkMwr-o0=
+- SPEC005: jTeBz9UMP2MZLeDqEbAVA91QoZvhsG9CowoeGNiTD_s=
+normative: true
+ref: ''
+reviewed: V-JtLCta62PZ6oHTpMCuz9Hj4hb1odb2HfelIxhJb6I=
+status: accepted
+text: |
+  ## コンテキスト（背景）
+
+  キャッシュキーは「この呼び出しは過去のあの呼び出しと同じである」という主張である。ADR-002 / ADR-011 では、正規化できない値に対する最後の手段として `str(obj)` へのフォールバックを許容していた。
+
+  リポジトリ全体のレビューで、このフォールバックが 2 種類の誤りを実際に引き起こすことを再現した。
+
+  1. **違う入力を同じとみなす（誤った結果を返す）**
+     - 関数・`functools.partial`・`io.BytesIO` などを引数に渡すと、C 実装で `__dict__` を持たないため「属性なしのインスタンス」として正規化され、内容が違っても同じキーになる（`apply(3, normalize)` の結果が `apply(3, standardize)` に返る）。
+     - 巨大な配列や object 配列の `str()` は省略表示になり、内容の違いがキーに反映されない。
+  2. **同じ入力を違うとみなす（永久にキャッシュが効かない）**
+     - pandas の DataFrame / Series は内部オブジェクトの属性をたどった結果、同じ内容でも毎回違うキーになる。
+     - `pathlib.Path` は `str()` や `hash()` の結果を内部にキャッシュするため、一度使うとキーが変わる。
+     - メモリアドレスを含む `repr`（ロックなど）。
+
+  対象とする利用場面は課金される LLM / 外部 API 呼び出しであり、1 の誤りは利用者に気づかれないまま誤った結果を渡す、最悪の失敗である。
+
+  ## 決定
+
+  **安定したキーを作れない値は、推測でキーにしない（fail closed）。**
+
+  - `canonicalize()` は、内容を確実に識別できない値に対して `KeyGenerationError` を送出する。`str()` / `repr()` へのフォールバックは行わない。
+  - 識別できない値とは: 専用ハンドラが無く、かつ MRO に C 実装の型（`Py_TPFLAGS_IMMUTABLETYPE` を持つ `object` 以外のクラス）を含むインスタンス、object 型の NumPy 配列、lambda・ローカル関数、循環参照、MessagePack で表現できない値。
+  - Python で定義されたクラスのインスタンスは、従来どおり `__dict__` / `__slots__` の内容で識別する。
+  - 利用頻度の高い標準ライブラリの値型（`datetime`、`Decimal`、`UUID`、`Path`、`range`、`re.Pattern` など）、モジュールレベルの関数、`functools.partial`、束縛メソッド、pandas の DataFrame / Series / Index には専用ハンドラを用意する。
+  - `Spot` は `KeyGenerationError` を受けたとき、既定では**その呼び出しをキャッシュせずに実行し、`CacheBypassWarning` を出す**。`strict_keys=True` を指定した Spot では例外をそのまま送出する。
+
+  ## 結果（トレードオフ）
+
+  - **メリット**: 「別の入力の結果が返る」経路が無くなる。キャッシュが効いていない状態が警告として見える。対処方法（`KeyGen.ignore` / `canonicalize.register` / カスタム keygen）がメッセージに表示される。
+  - **デメリット**: これまで（偶然）キャッシュされていた呼び出しが、警告付きで毎回実行されるようになる場合がある。`Path`・pandas・クラス・標準ライブラリの値型を引数に取る関数はキーが変わり、アップグレード後の初回は再実行される。基本型・コンテナ・dataclass・pydantic・NumPy 配列のキーは変わらないことを、変更前後の実装の突き合わせで確認した。
+  - 既定を「例外」ではなく「迂回 + 警告」としたのは、キャッシュはあくまで最適化であり、キーを作れないことを理由に利用者のプログラムを停止させるべきではないため。厳密さが必要な環境は `strict_keys=True` を選べる。
+
+  ## 棄却された代替案
+
+  - **`str()` フォールバックの維持（現状維持）**: 上記のとおり、誤った結果を返す経路が残る。
+  - **pickle / cloudpickle のバイト列をキーにする**: ほぼすべての値を扱えるが、pickle の出力は同じ値でも安定しない（メモ化の順序、set の順序、ライブラリのバージョン）。また ADR-008 で排除した pickle への依存を再び持ち込む。
+  - **`id(obj)` をキーに含める**: プロセスをまたぐ永続キャッシュでは意味を持たない。
+  - **既定で例外を送出する**: 正しさの面では同等だが、導入時の摩擦が大きい。`strict_keys=True` として提供する。
+
+  ADR-002 の「`str()` を最後の手段として許容する」部分は、本 ADR で置き換える。

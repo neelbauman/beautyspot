@@ -6,8 +6,8 @@ header: |
   SQLiteTaskDB のスキーマ初期化を RAII パターンに移行
 level: 1.53
 links:
-- IMPL007: cqTLhNYDuRM2goBu4PG-UX672EaJdjB6Nvo4aPmq2MU=
-- SPEC007: es0Bc6_dvcMkrozDne3CygshVPyufN13SRNdqOivILc=
+- IMPL007: HHjwACnKEeJlVVUoEShk5WZrEn0TSRURKFKCFX_S_oc=
+- SPEC007: xoIzd1K_rBNUPpB0vv6XFeC8ATjlfOqcwG13vzNUTBI=
 normative: true
 ref: ''
 reviewed: 1niPYZtgHvNxr02CISYc3RNhhtciIQ8q7L2tjflZfx4=
