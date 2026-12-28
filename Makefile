@@ -95,11 +95,15 @@ report: audit visualize ## 全解析を実行し、docs/quality_report.md を生
 
 .PHONY: docs-serve docs-deploy specification update-claude
 
+# mkdocs は dev 依存に含めず uvx で実行する。テーマとプラグインは --with で指定する
+# (指定しないと `No module named 'pymdownx'` などで失敗する)。CI の docs ジョブと同じ構成。
+MKDOCS := uvx --with mkdocs-material --with "mkdocstrings[python]" mkdocs
+
 docs-serve:  ## ドキュメントをローカルでプレビュー
-	uv run mkdocs serve
+	$(MKDOCS) serve
 
 docs-deploy:  ## ドキュメントを GitHub Pages にデプロイ
-	uv run mkdocs gh-deploy
+	$(MKDOCS) gh-deploy
 
 specification-serve: ## 仕様書のビルドとプレビュー
 	uv run python .claude/skills/doorstop-spec-driven/scripts/server/serve_app.py . --strict --port 8091 2>&1
