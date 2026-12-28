@@ -6,13 +6,15 @@ header: |
   同期・非同期実行エンジン
 level: 2.3
 links:
-- SPEC003: dz6RIWFvxzoekAyT2zdKmxr0kFTkzp37wb926o_3Ip8=
+- SPEC003: Vu2gizTHAKVhOLvRK0W15AL-w8UALJXIyMuzyx5u1dk=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/core.py
   type: file
-reviewed: nvsHZajyZ3n9lkVWH7RS0_6f8Vi95SNJbSby7zy7v-I=
+- path: src/beautyspot/restore.py
+  type: file
+reviewed: ygM7tIHXJrgEdVQIIXDqo1qtW5lqP9YOMOlo5fdDs50=
 text: |
   ## 実装概要
 
@@ -38,7 +40,7 @@ text: |
 
   ### バックグラウンド保存のエラー隔離
 
-  `save_sync=False` 時の保存エラーは `on_background_error` コールバックに
+  `save_sync=False` 時の保存エラーは `on_save_error` コールバックに
   通知し、ERROR ログを出力するが、例外を再送出しない。
   関数の実行自体は成功しているため、ユーザーに例外を見せるのは不適切と判断した。
 
@@ -49,3 +51,19 @@ text: |
   - 自動エビクションは `_eviction_guard_lock` で非ブロッキングにガードし、
     並行エビクションの重複実行を防止している
   - `_execute_async` 内の保存処理は `_BackgroundLoop.submit()` でコルーチンとして投入される
+
+  ## 追補: 戻り値の往復変換 (ADR-059)
+
+  - ミス時は `raw = func(...)` の後、`_encode_for_save()` が `dumps` → `loads` → `restorer` を行い、`(呼び出し元へ返す値, 保存用の引数)` を返す。保存用の引数にはシリアライズ済みのバイト列（`data_bytes`）を含め、`CacheManager.set()` での二重シリアライズを避ける。非同期版はこの処理を executor で行う。
+  - 変換に失敗した場合は `_handle_save_error()` で通知し、`save_sync` なら再送出、そうでなければ `(raw, None)` を返して保存をスキップする。
+  - ヒット時は `_get_cached()` が `cache.get()` の結果を `_restore_or_miss()` に通す。復元に失敗した場合は WARNING を出し `CACHE_MISS` を返す（古い形のエントリは再実行で上書きされる）。Herd の待機者が受け取る値も `_herd_result()` で同じ復元を通す。
+  - `ArgumentBindingError` は `KeyGenerationError` より先に捕捉し、警告なしで関数を直接呼び出す。
+
+  ## 追補: ストリームの実行エンジン (ADR-060)
+
+  - `_execute_stream_sync()` はジェネレータ、`_execute_stream_async()` は非同期ジェネレータとして実装する。
+  - ミス時は、元のジェネレータの各要素を `_stream_item()` で往復変換して `yield` し、生の要素を `raw_items` に蓄積する。ループを正常に抜けた後にのみ `on_cache_miss` を呼び、`_stream_save_kwargs()` で要素のリスト全体を 1 回シリアライズして保存する。
+  - 呼び出し元の打ち切り（`GeneratorExit`）・例外・キャンセルでは、`yield` の位置から例外が伝播するため保存処理に到達しない。`finally`（同期）/ `aclosing`（非同期）で元のジェネレータを閉じる。
+  - ヒット時は `_get_cached_stream()` が保存済みのリストを取得し、要素ごとに復元する。リストでないエントリや復元に失敗したエントリはミスとして扱う。
+  - `save_sync=False` で要素の変換に失敗した場合、以降の要素は生の値を流し、そのストリームは保存しない（通知は 1 度）。
+  - ストリームでは Herd 制御（`_herd_*`）を使わない。

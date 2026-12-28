@@ -1,0 +1,9 @@
+{
+  "name": "beautyspot",
+  "description": "Teaches coding agents to use the beautyspot library: persistent caching and rate limiting for LLM and external API calls.",
+  "author": { "name": "Neel Bauman" },
+  "homepage": "https://neelbauman.github.io/beautyspot/",
+  "repository": "https://github.com/neelbauman/beautyspot",
+  "license": "MIT",
+  "skills": ["./src/beautyspot/skills/"]
+}

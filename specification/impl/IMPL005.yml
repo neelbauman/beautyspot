@@ -6,13 +6,13 @@ header: |
   再帰的正規化 (canonicalize)
 level: 2.5
 links:
-- SPEC005: OQzJgXxd3a-9w7kfKBjguRsH_k8rsW4y9GRW20Zia9s=
+- SPEC005: jTeBz9UMP2MZLeDqEbAVA91QoZvhsG9CowoeGNiTD_s=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/cachekey.py
   type: file
-reviewed: HRh1B1R2HpEYcBz2vLInp3Sd-ui0b83h1N_z2xuwHwo=
+reviewed: 45ouBsqUKmKO0M4JP79mEOBS3qxb6EheiuUZ71CrStA=
 text: |
   ## 実装概要
 
@@ -49,5 +49,19 @@ text: |
   - `OrderedDict` は順序が意味を持つため、キーのソートを**行わない**（dict とは異なる）
   - `defaultdict` は `default_factory` を無視し、内容のみで正規化する
   - `Enum` は `型名.メンバー名 + value` で正規化し、モジュール・qualname も含める
-  - 循環参照を検出した場合は `str()` にフォールバックし、警告を出力する（非決定的）
-  - 未知の型も `str()` にフォールバックするが、安定性は保証されない
+  - 循環参照・未知の型に対する `str()` フォールバックは廃止した。識別できない値は `_unkeyable()` が生成する `KeyGenerationError` を送出する (ADR-055)
+
+  ## 追補: 「内部状態が見えない型」の判定
+
+  C で実装された型のインスタンスは `__dict__` も `__slots__` も持たないことが多く、属性ベースの正規化では「属性なし」として**すべて同じ値**に見えてしまう（関数、`functools.partial`、`io.BytesIO`、ロックなど）。これを検出するため、`_has_hidden_state()` は MRO 上の `object` 以外のクラスに `Py_TPFLAGS_IMMUTABLETYPE` (`1 << 8`) が立っているかを調べる。
+
+  - Python の `class` 文で定義されたクラスには、このフラグは立たない。
+  - `Py_TPFLAGS_HEAPTYPE` は判定に使えない。CPython 3.12 では `io.BytesIO` や `functools.partial` もヒープ型であるため（実機で確認）。
+  - 専用ハンドラ（`singledispatch` への登録）がある型は、この判定より先に処理される。利用者が `canonicalize.register()` で登録した型も同様。
+
+  ## 追補: 追加したハンドラ
+
+  - 標準ライブラリの値型は、型タグ + 値（多くは ISO 形式の文字列）で正規化する。値とその文字列表現が同じキーにならないよう、必ず型タグを付ける。
+  - `PurePath` は `as_posix()` で正規化する。属性ベースの正規化では、`str()` / `hash()` の結果を保持する内部キャッシュ属性が後から増え、同じパスでもキーが変わっていた。
+  - pandas は `sys.modules` を確認して遅延 import する。`pd.util.hash_pandas_object(obj, index=True)` の行ハッシュに、列名・dtype・名前を加えて正規化する。
+  - クラス（型オブジェクト）は、モジュール・qualname に加え、データ属性とアノテーションを含める。メソッド・ディスクリプタ・dunder 属性・正規化に失敗する属性は読み飛ばす。

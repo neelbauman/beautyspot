@@ -18,6 +18,7 @@ except ImportError:
     boto3 = None
     ClientError = Exception
 
+logger = logging.getLogger(__name__)
 
 ReadableBuffer: TypeAlias = bytes | bytearray | memoryview
 
@@ -166,15 +167,22 @@ class LocalStorage(BlobStorageMaintenable):
     def _ensure_cache_dir(directory: Path) -> None:
         """
         ディレクトリを作成し、Gitの管理下に入らないよう .gitignore を配置する。
+
+        ``.gitignore`` を書くのは **このメソッドがディレクトリを新規作成した場合だけ**。
+        既存のディレクトリ（利用者のデータ置き場やプロジェクト直下など）に ``*`` を
+        書き込むと、そこにある無関係なファイルまで Git から見えなくなるため。
         """
+        created = not directory.exists()
         directory.mkdir(parents=True, exist_ok=True)
+        if not created:
+            return
         gitignore_path = directory / ".gitignore"
         if not gitignore_path.exists():
             try:
                 gitignore_path.write_text("*\n")
             except OSError as e:
                 # 権限問題などで書けない場合は処理を続行（ログのみ）
-                logging.warning(f"Failed to create .gitignore in {directory}: {e}")
+                logger.warning(f"Failed to create .gitignore in {directory}: {e}")
 
     def _validate_key(self, key: str):
         """save() に渡されるキャッシュキーを検証する。
@@ -274,7 +282,7 @@ class LocalStorage(BlobStorageMaintenable):
             pass
         except (PermissionError, OSError) as e:
             # 他のプロセスによるロックや権限の問題をログに残すが、処理は継続する
-            logging.warning(
+            logger.warning(
                 f"Failed to delete blob at {full_path}: {e}. It will be handled by subsequent GC."
             )
 
@@ -430,7 +438,7 @@ class S3Storage(BlobStorageMaintenable):
             # S3 の delete_object は存在しないオブジェクトに対してもエラーを返さないため、
             # ここに到達するのは権限エラーやネットワーク障害などの深刻なケース。
             # 握り潰さずにログへ記録し、GC が後続で回収できるようにする。
-            logging.warning(
+            logger.warning(
                 f"Failed to delete S3 object {location}: {e}. "
                 "It will be handled by subsequent GC."
             )
@@ -447,11 +455,28 @@ class S3Storage(BlobStorageMaintenable):
             ) from e
 
     def list_keys(self) -> Iterator[str]:
-        """Yields s3:// URIs for all objects in the prefix."""
+        """Yields s3:// URIs for the blobs this storage wrote under its prefix.
+
+        列挙結果はガベージコレクションの削除候補になるため、範囲を厳密に絞る:
+
+        - ``Prefix`` は末尾に ``/`` を付けて渡す。S3 の Prefix は単なる文字列の
+          前方一致なので、``exp`` のままだと ``exp2/`` や ``exp-prod/`` 配下の
+          他者のオブジェクトまで列挙してしまう。
+        - ``save()`` が書き込む ``<prefix>/<key>.bin`` の形のキーだけを返す。
+          同じプレフィックス配下に置かれた無関係なファイルや、サブフォルダ内の
+          オブジェクトは対象にしない。
+        """
+        own_prefix = f"{self.prefix}/"
         paginator = self.s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=self.bucket_name, Prefix=self.prefix):
+        for page in paginator.paginate(Bucket=self.bucket_name, Prefix=own_prefix):
             for obj in page.get("Contents", []):
-                yield f"s3://{self.bucket_name}/{obj['Key']}"
+                key = obj["Key"]
+                name = key[len(own_prefix) :]
+                if not key.startswith(own_prefix) or "/" in name:
+                    continue
+                if not name.endswith(".bin"):
+                    continue
+                yield f"s3://{self.bucket_name}/{key}"
 
 
 def create_storage(path: str, options: dict | None = None) -> BlobStorageMaintenable:

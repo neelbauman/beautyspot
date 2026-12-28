@@ -6,13 +6,13 @@ header: |
   KeyGenPolicy 実装
 level: 2.6
 links:
-- SPEC006: pFm7iWgbUueDYy-VjCWEcj_X4UgrplwKA4MdhrCsMxI=
+- SPEC006: E6cFPPiViek_OcjM6MfhVaNGgHHqvDM0wfgNAftewhQ=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/cachekey.py
   type: file
-reviewed: 2hD9oBuWnhwENHTEtBzLWjoqO32MNAxoIAoWDVhuhMQ=
+reviewed: kmqY7EAFbMByKl2-mg2zmRyWQzuQuhkiXQ57xOJLCLA=
 text: |
   ## 実装概要
 
@@ -38,7 +38,7 @@ text: |
 
   ## 実装メモ
 
-  - `bind()` 内で `RecursionError` を catch し、警告を出力してフォールバックする
+  - `bind()` が返すキー関数は、`sig.bind()` の `TypeError` を `ArgumentBindingError` に包んで送出する。「引数の誤り」と「キーを作れない」を実行エンジンが区別できるようにするため (ADR-059)
   - `FILE_CONTENT` 戦略は `KeyGen.from_file_content()` に委譲し、65KB チャンク読み取りを行う
   - `PATH_STAT` 戦略は `KeyGen.from_path_stat()` に委譲し、mtime + size でハッシュする
   - `IGNORE` 戦略の引数はキー計算から完全に除外される（値に関係なくキャッシュヒット）

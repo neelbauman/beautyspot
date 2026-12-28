@@ -6,13 +6,13 @@ header: |
   SQLiteTaskDB 実装
 level: 2.7
 links:
-- SPEC007: es0Bc6_dvcMkrozDne3CygshVPyufN13SRNdqOivILc=
+- SPEC007: xoIzd1K_rBNUPpB0vv6XFeC8ATjlfOqcwG13vzNUTBI=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/db.py
   type: file
-reviewed: 8rTnO-cLKMDE9aQsjVb8COsvFc3IEVye--JUl4soags=
+reviewed: dv-MtzL1iPefwrkBTY7paGZlfWb33yOmTQmLhvSH0Hc=
 text: |
   ## 実装概要
 
@@ -35,3 +35,11 @@ text: |
   ## 設計判断
 
   SQLite特有のデータベースロック（Database Is Locked）を回避するため。単一のWriter Threadで書き込みを直列化し、WALモードとスレッドローカルなReaderを組み合わせることで、高い並行読み取り性能と安全な書き込みを両立する実装とした。
+
+  ## 追補: インデックス・ワークスペース・pandas 非依存の照会
+
+  - `init_schema()` の `CREATE INDEX IF NOT EXISTS` は、カラム追加の分岐の外で無条件に実行する。以前は「マイグレーションでカラムを追加した場合」の分岐内にあり、新規作成した DB にはインデックスが 1 つも作成されていなかった。`idx_updated_at` は、`updated_at` カラムが存在する場合に作成する。
+  - `_ensure_cache_dir()` は、ディレクトリを自分で作成した場合に限り `.gitignore` を書き込む。
+  - `get_task_summaries()` は `result_data` を取得せず `length(result_data)` を返す。`func` フィルタは `LIKE ... ESCAPE` で、`%` / `_` をエスケープして適用する。
+  - `get_stats()` は `COUNT` / `GROUP BY` による SQL 集計で、行数に依存せず一定のメモリで動作する。
+  - `is_task_db()` は `file:...?mode=ro` の URI で接続し、`sqlite_master` を参照するだけで判定する。

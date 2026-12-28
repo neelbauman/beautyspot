@@ -6,13 +6,13 @@ header: |
   LifecyclePolicy 実装
 level: 2.16
 links:
-- SPEC016: pYeLx2dK7QDT3MJlNEPOt2oJ-OaOO1TiNw_YrV9_-Fg=
+- SPEC016: 44C-IqRt0Z4bgeUd0w7kosn4sxI0N2GJHyO7pEtvb3Q=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/lifecycle.py
   type: file
-reviewed: AuzpsCTjPI2crw-p_NHaQ_VoXk9UCDReL_qVV6UlEVw=
+reviewed: m1MSsXN2ZMw_PtZqs9dc30PbpgbBbYho7iIQHnmzrIQ=
 text: |
   ## 実装概要
 
@@ -40,10 +40,10 @@ text: |
 
   `LifecyclePolicy` コンストラクタに `default_retention` パラメータを追加。
   どのルールにもマッチしない場合に返す保持期間を指定できる。
-  `LifecyclePolicy.default()` は `default_retention="30d"` で生成し、
-  デフォルトで30日の保持期間を設定する。
+  `LifecyclePolicy()` と `LifecyclePolicy.default()` の `default_retention` は `None`（無期限）とする (ADR-059)。
+  以前は `"30d"` だったが、課金して得た結果が利用者の知らないうちに期限切れになるため変更した。
 
   ## 実装メモ
 
-  - `LifecyclePolicy.default()` は空のルールリスト + `default_retention="30d"` を持つ
-  - `default_retention=None` を指定すれば従来通り無期限保持となる
+  - `LifecyclePolicy.default()` は空のルールリスト + `default_retention=None` を持つ
+  - 期限を設ける場合は `default_retention="30d"` のように明示する

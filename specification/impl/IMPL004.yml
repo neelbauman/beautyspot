@@ -6,13 +6,13 @@ header: |
   SHA-256 キャッシュキー実装
 level: 2.4
 links:
-- SPEC004: 58AeddH_j7gjCn9-8xTxEKnQm3JF2RLGX5VGYrBJEKM=
+- SPEC004: U6JoEwhF09yym46qGnp3Blj-tZR74GHhq9nqkMwr-o0=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/cachekey.py
   type: file
-reviewed: 5dVor3YM5CmzfZ5Nr_VOizt9TPkncw_6sMteChRYpSc=
+reviewed: P6GEHuS1w7BPRg19phpB5SZh8K-H9BlMLCoIaU2taNw=
 text: |
   ## 実装概要
 
@@ -47,3 +47,13 @@ text: |
 
   - `hash_items()` は汎用リストハッシュ。内部でも `_default` でも使われる
   - kwargs は dict をソートしてからハッシュするため、引数の順序に非依存
+
+  ## 追補: 失敗時の扱い (ADR-055)
+
+  - `_default` は `RecursionError` を `KeyGenerationError` に変換する。`str((args, kwargs))` へのフォールバックは廃止した。
+  - パックとハッシュは `_pack_and_hash()` に集約し、`hash_items` もこれに委譲する。MessagePack で表現できない値は `KeyGenerationError` とする。
+  - MessagePack の整数範囲（-2^63 〜 2^64-1）を超える `int` は、正規化の段階で `("__bigint__", str(value))` に変換する。
+
+  ## 追補: 既定のキー関数 (ADR-059)
+
+  実行エンジンが `keygen` 無しの関数に使うのは `KeyGenPolicy({}).bind(func)` であり、`_default` はシグネチャを取得できない関数のフォールバックである。この変更により、`keygen` を指定していない関数のキーは、以前のバージョンとすべて異なる値になる（キャッシュは引き継がれない）。

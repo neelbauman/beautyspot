@@ -6,13 +6,13 @@ header: |
   ストレージポリシー実装
 level: 2.11
 links:
-- SPEC011: 7raaz_MvYxmXF_R2AGQQz1EG3y_RvUyTBdtEfBzz2iA=
+- SPEC011: 8pX9WDbLtUXSkTkKbCtx0zoAUodol7M7WGypWAIAGp0=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/storage.py
   type: file
-reviewed: SYEp-BQywFe7uS5se_woHLONgEhfjlIhJIb8Y_kiyfA=
+reviewed: dgC74zTgIlXbgn1lRRb-BYOnjaVgdDwyHGD9iAwkE9E=
 text: |
   ## 実装概要
 
@@ -30,11 +30,13 @@ text: |
   委譲する。`@mark(save_blob=True/False)` の明示指定はポリシーより優先されるが、
   `save_blob=None`（デフォルト）時にポリシーが判定を行う。
 
-  ### WarningOnlyPolicy をデフォルトにした理由
+  ### 既定は ThresholdStoragePolicy (ADR-059)
 
-  v2.0 との後方互換性を維持するため。v2.0 では全データが DB 直接保存だったため、
-  デフォルトを `ThresholdStoragePolicy` にすると既存ユーザーの挙動が変わる。
-  WARNING ログにより、ユーザーに Blob 分離の恩恵を段階的に周知する。
+  保存先（DB の中か、別のファイルか）は結果の内容に関係のない実装上の都合であり、
+  利用者に判断を求めない。ファクトリ関数は、`save_blob` が指定されない場合に
+  `ThresholdStoragePolicy(threshold=blob_threshold)` を使う。以前の既定は
+  `WarningOnlyPolicy`（すべて DB に保存し、大きなデータには警告のみ）だった。
+  `WarningOnlyPolicy` は `save_blob=False` を明示した場合に使われる。
 
   ## 実装メモ
 

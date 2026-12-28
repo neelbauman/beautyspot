@@ -13,7 +13,6 @@ from beautyspot.storage import BlobStorageMaintenable
 from beautyspot.serializer import SerializerProtocol
 
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.NullHandler())
 
 
 class MaintenanceService:
@@ -96,6 +95,59 @@ class MaintenanceService:
     def get_history(self, limit: int = 1000):
         """Get task history from DB."""
         return self.db.get_history(limit=limit)
+
+    def list_tasks(
+        self, limit: int = 1000, func: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """タスクのメタデータ一覧を辞書のリストで返す（CLI 用）。
+
+        DB バックエンドが ``get_task_summaries`` を提供していれば pandas なしで動作する。
+        提供していないカスタムバックエンドでは ``get_history`` (pandas 必須) に
+        フォールバックする。
+        """
+        summaries: Any = getattr(self.db, "get_task_summaries", None)
+        if summaries is not None:
+            return summaries(limit=limit, func=func)
+
+        df = self.db.get_history(limit=limit)
+        records: list[dict[str, Any]] = (
+            [] if df.empty else df.astype(object).where(df.notna(), None).to_dict("records")
+        )
+        for rec in records:
+            data = rec.pop("result_data", None)
+            rec["result_size"] = len(data) if data is not None else None
+        if func:
+            records = [
+                r
+                for r in records
+                if func in str(r.get("func_name") or "")
+                or func in str(r.get("func_identifier") or "")
+            ]
+        return records
+
+    def get_stats(self, top_n: int = 10) -> dict[str, Any]:
+        """キャッシュ全体の集計を返す（CLI 用）。"""
+        stats: Any = getattr(self.db, "get_stats", None)
+        if stats is not None:
+            return stats(top_n=top_n)
+
+        from collections import Counter
+
+        records = self.list_tasks(limit=10**9)
+        funcs = Counter(
+            str(r.get("func_identifier") or r.get("func_name")) for r in records
+        )
+        return {
+            "total": len(records),
+            "unique_functions": len(funcs),
+            "result_types": dict(
+                Counter(str(r.get("result_type")) for r in records).most_common()
+            ),
+            "content_types": dict(
+                Counter((r.get("content_type") or "-") for r in records).most_common()
+            ),
+            "top_functions": dict(funcs.most_common(top_n)),
+        }
 
     def get_task_detail(
         self, cache_key: str, *, include_expired: bool = False

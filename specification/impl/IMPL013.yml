@@ -6,7 +6,7 @@ header: |
   カスタム型登録実装
 level: 2.13
 links:
-- SPEC013: tCDiJbP0rONEPJ0pU-_D3TmsXbZio1XmZ4U_63hZRII=
+- SPEC013: T5fLgaZ8_htVsGVGzTZ-U2Y9Zc-6MoNvFa-IAoh8EHI=
 normative: true
 ref: ''
 references:
@@ -14,7 +14,7 @@ references:
   type: file
 - path: src/beautyspot/core.py
   type: file
-reviewed: S4WO66-SQ-_V9UO2wys29CiDuGx_nLstPyQ0Yn5CuF8=
+reviewed: Iq-ChMNb1hj_If6pfECZaITWI2B8VEXzCiL5bDH_meo=
 text: |
   ## 実装概要
 
@@ -42,6 +42,5 @@ text: |
   ## 実装メモ
 
   - `register()` の内部で `_write_lock` を取得してから CoW で辞書を差し替える
-  - Pydantic モデルの factory デコーダは `model_validate(data)` を使用し、
-    バリデーション付きの復元が可能
+  - Pydantic モデルや dataclass は登録不要になった (ADR-059)。登録した場合は、登録したエンコーダ/デコーダが組み込みの変換より優先される
   - code の重複登録はエラーとなるが、同一型の再登録（code 変更）もエラーとなる

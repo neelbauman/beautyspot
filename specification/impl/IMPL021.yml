@@ -6,13 +6,17 @@ header: |
   CLI コマンド実装
 level: 2.21
 links:
-- SPEC021: B5LCZ6KHXCjZ4tt5aHXeSl7qz3bz0-pxetrg_5lZIhE=
+- SPEC021: rlsQp3-p0d-H_25Or8qnpH6z0OVS5g9fKmjJY47F4Vk=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/cli.py
   type: file
-reviewed: iCTWn078cQDdQYXzwSDcf300n-fddvgPvUVcrKZD_j8=
+- path: src/beautyspot/skills/beautyspot/SKILL.md
+  type: file
+- path: .claude-plugin/plugin.json
+  type: file
+reviewed: VbsJ9cw2aQUDBYQVJjk2ecx1wMjd9_k-ZdULQhbs2x0=
 text: |
   ## 実装概要
 
@@ -40,3 +44,18 @@ text: |
   - コマンドは `MaintenanceService` などの内部 API を利用して処理を行う
   - 各コマンドは特定のプロジェクト (`--project` / `-p`) に対して操作を行うが、
     一部のコマンド（`list` 等）はワークスペース全体の走査もサポートする
+
+  ## 追補: 安全性と依存関係
+
+  - `get_service()` は `SQLiteTaskDB.is_task_db()` で対象を確認してから `MaintenanceService.from_path()` を呼ぶ。以前は、無関係な SQLite ファイルを指定すると、スキーマ初期化により `tasks` テーブルの作成・WAL 化・`.gitignore` の書き込みが行われていた。
+  - `list` は `MaintenanceService.list_tasks()`、`stats` は `MaintenanceService.get_stats()` を使う。DB が `get_task_summaries` / `get_stats` を提供していれば pandas 無しで動作し、提供しないカスタム DB では `get_history()`（pandas 必須）にフォールバックする。
+  - `gc` は、タスクの有無を `_get_task_count()` で判定する。以前は `get_history()` の `ImportError` を握りつぶしており、pandas が無い環境では孤立 blob の掃除が黙ってスキップされていた。
+  - `ui` は `--host`（既定 `localhost`）を `--server.address` として Streamlit に渡す。Streamlit の既定は全インターフェースでの待ち受けである。
+
+  ## 追補: `skill` サブコマンド
+
+  - `skill_app`（`typer.Typer`）を `app.add_typer(..., name="skill")` で登録し、`install` / `show` / `path` を提供する。
+  - 同梱スキルの場所は `Path(__file__).parent / "skills" / "beautyspot"`。hatchling は `src/beautyspot` 配下のファイルをすべて wheel に含めるため、追加の設定は不要。
+  - `install` は、まず全ファイルを比較して「同梱版と内容が異なる既存ファイル」を集め、`--force` が無ければ何も書き込まずに終了する（部分的に上書きした状態を残さない）。内容が同じファイルは書き込まない。
+  - `show` は rich を通さず `typer.echo` で出力する（Markdown の記法が解釈されないようにするため）。
+  - リポジトリ直下の `.claude-plugin/plugin.json`（`skills: ["./src/beautyspot/skills/"]`）と `marketplace.json`（`source: "./"`）により、同じスキルを Claude Code のプラグインとしても配布する。

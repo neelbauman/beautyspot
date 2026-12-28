@@ -6,18 +6,21 @@
 
 import atexit
 import asyncio
+import hashlib
 import logging
 import functools
 import inspect
 import random
 import threading
+import types
 import warnings
 import weakref
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from typing import (
     Any,
+    AsyncGenerator,
     Coroutine,
     Callable,
     Iterator,
@@ -41,10 +44,14 @@ from beautyspot.lifecycle import (
 )
 from beautyspot.db import TaskDBCore, Flushable, Shutdownable
 from beautyspot.serializer import SerializerProtocol, TypeRegistryProtocol
-from beautyspot.cachekey import KeyGenPolicy
+from beautyspot.cachekey import KeyGenPolicy, canonicalize
+from beautyspot.restore import Restorer
 from beautyspot.exceptions import (
-    ConfigurationError,
+    ArgumentBindingError,
+    AmbiguousFunctionIdentityWarning,
+    CacheBypassWarning,
     IncompatibleProviderError,
+    KeyGenerationError,
     ValidationError,
 )
 from beautyspot.hooks import HookBase
@@ -59,8 +66,59 @@ T = TypeVar("T")
 Ts = TypeVarTuple("Ts")
 
 # --- ロガー ---
+# NullHandler は付けない。ロギング未設定のアプリケーションでも、保存失敗などの
+# WARNING 以上が Python 標準の lastResort ハンドラ経由で stderr に出るようにする。
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.NullHandler())
+
+# 「未指定」を表す番兵 (非推奨エイリアスの検出用)
+_UNSET: Any = object()
+
+# クロージャ変数のうち、値の違いが関数の振る舞いの違いを強く示唆する型
+_PRIMITIVE_TYPES = (bool, int, float, str, bytes, type(None))
+
+# lambda のコード要約のキャッシュ (code オブジェクト → 16進ダイジェスト)
+_code_digest_cache: "weakref.WeakKeyDictionary[types.CodeType, str]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _code_fingerprint(code: types.CodeType) -> list:
+    """code オブジェクトを、プロセスをまたいで安定な構造へ変換する。
+
+    ``co_consts`` の frozenset は repr の順序がプロセスごとに変わりうるため、
+    ``canonicalize`` を通して順序を固定する。行番号やファイル名は含めない
+    (lambda を別の行へ移動しただけでキャッシュが無効化されるのを避ける)。
+    """
+    consts: list = []
+    for const in code.co_consts:
+        if isinstance(const, types.CodeType):
+            consts.append(["__code__", _code_fingerprint(const)])
+        elif const is Ellipsis:
+            consts.append("__ellipsis__")
+        else:
+            consts.append(canonicalize(const))
+    return [
+        code.co_code,
+        consts,
+        list(code.co_names),
+        list(code.co_varnames),
+        list(code.co_freevars),
+        code.co_argcount,
+        code.co_kwonlyargcount,
+        code.co_flags,
+    ]
+
+
+def _lambda_digest(code: types.CodeType) -> str:
+    """lambda のバイトコードから短い安定ダイジェストを計算する (結果はキャッシュ)。"""
+    digest = _code_digest_cache.get(code)
+    if digest is None:
+        import msgpack
+
+        packed = msgpack.packb(_code_fingerprint(code))
+        digest = hashlib.sha256(packed or b"").hexdigest()[:16]
+        _code_digest_cache[code] = digest
+    return digest
 
 
 class _ExecutionContext(NamedTuple):
@@ -218,6 +276,9 @@ class Spot:
         flush_timeout (float, optional): バックグラウンドタスク完了待機のタイムアウト（秒）。デフォルトは5.0。
         flush_poll_interval (float, optional): バックグラウンドタスク待機時のポーリング間隔（秒）。デフォルトは0.5。
         on_save_error (Optional[Callable[[Exception, SaveErrorContext], None]], optional): キャッシュ保存時のエラーハンドラ（同期・非同期問わず発火）。
+        strict_keys (bool, optional): 引数から安定したキャッシュキーを生成できない場合の動作。
+            False（デフォルト）ではその呼び出しだけキャッシュをバイパスして関数を実行し、
+            ``CacheBypassWarning`` を発行する。True では ``KeyGenerationError`` を送出する。
     """
 
     def __init__(
@@ -233,8 +294,10 @@ class Spot:
             Callable[[Exception | BaseException, SaveErrorContext], None]
         ] = None,
         _owns_db: bool = False,
+        strict_keys: bool = False,
     ) -> None:
         self.name = name
+        self._strict_keys = strict_keys
         if not (0.0 <= gc_probability <= 1.0):
             raise ValueError("gc_probability must be between 0.0 and 1.0")
         self.gc_probability = gc_probability
@@ -262,6 +325,19 @@ class Spot:
         self._shutdown_called = False
 
         self._owns_db = _owns_db
+        # ファクトリが生成した DB は Spot が所有する (ADR-050 の所有権原則)。
+        # バックグラウンド資源を一度も使わない同期利用でも、Spot が GC された
+        # 時点で DB のライタースレッドを止められるよう、ここでファイナライザを張る。
+        self._db_finalizer: weakref.finalize | None = None
+        if _owns_db and isinstance(cache.db, Shutdownable):
+            self._db_finalizer = weakref.finalize(self, cache.db.shutdown, False)
+            self._db_finalizer.atexit = False
+
+        # 同じ関数定義が異なるクロージャで再度 mark されたことを検知するための記録
+        # (code オブジェクト, version) → プリミティブなクロージャ変数のスナップショット
+        self._closure_snapshots: dict[tuple[types.CodeType, Any], dict[str, Any]] = {}
+        self._closure_lock = threading.Lock()
+        self._bypass_logged: set[str] = set()
 
         self._active_futures: set = set()
         self._futures_lock = threading.Lock()
@@ -276,7 +352,14 @@ class Spot:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self.flush()
+        if not self.flush():
+            logger.warning(
+                "Spot '%s': background saves did not finish within flush_timeout "
+                "(%.1fs) on leaving the `with` block. Some results may not be "
+                "cached. Increase `flush_timeout` or call `spot.flush(timeout=...)`.",
+                self.name,
+                self._flush_timeout,
+            )
 
     def _track_future(self, future: Any):
         if future is None:
@@ -344,12 +427,24 @@ class Spot:
         if owns_db and isinstance(db, Shutdownable):
             db.shutdown(wait=False)
 
-    def shutdown(self, save_sync: bool = True):
+    def shutdown(self, save_sync: bool = True, *, wait: Any = _UNSET):
         """Spotインスタンスをシャットダウンし、バックグラウンドリソースを解放する。
+
+        ``bs.Spot()`` が既定の DB を生成した場合（``db=`` を渡していない場合）は、
+        その DB もここで停止する。外部から注入した DB は呼び出し元の責務であり、
+        停止しない（ADR-050）。シャットダウン後の Spot は再利用できない。
 
         Args:
             save_sync (bool, optional): 同期的に未完了の保存タスクを待機するかどうか。Trueの場合は完了を待つ。デフォルトはTrue。
+            wait: 非推奨。``save_sync`` を使用すること。
         """
+        if wait is not _UNSET:
+            warnings.warn(
+                "'wait' is deprecated, use 'save_sync' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            save_sync = bool(wait)
         with self._bg_init_lock:
             self._shutdown_called = True
         if self._finalizer is not None and self._finalizer.alive:
@@ -363,15 +458,27 @@ class Spot:
         if self._executor is not None:
             self._executor.shutdown(wait=save_sync, cancel_futures=not save_sync)
 
-    def flush(self, timeout: Optional[float] = None) -> None:
+        # 所有している DB のライタースレッドを停止する。
+        if self._db_finalizer is not None and self._db_finalizer.alive:
+            self._db_finalizer.detach()
+        if self._owns_db and isinstance(self.cache.db, Shutdownable):
+            self.cache.db.shutdown(wait=save_sync)
+
+    def flush(self, timeout: Optional[float] = None) -> bool:
         """バックグラウンドで実行中のすべての保存タスクとDBの書き込みの完了を待機する。
 
         Args:
             timeout (Optional[float], optional): 待機する最大時間（秒）。指定しない場合は初期化時の `flush_timeout` が使用される。
+
+        Returns:
+            bool: すべての保存が時間内に完了した場合は True。タイムアウトにより
+            未完了の保存が残っている場合は False（その結果はまだキャッシュされて
+            いない可能性がある）。
         """
         timeout_val = timeout if timeout is not None else self._flush_timeout
         deadline = time.monotonic() + timeout_val
 
+        drained = True
         while True:
             with self._futures_lock:
                 snapshot = list(self._active_futures)
@@ -379,18 +486,98 @@ class Spot:
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                drained = False
                 break
             wait_timeout = min(self._flush_poll_interval, remaining)
             wait(snapshot, timeout=wait_timeout)
 
+        if not isinstance(self.cache.db, Flushable):
+            return drained
+
         db_remaining = deadline - time.monotonic()
-        if db_remaining > 0 and isinstance(self.cache.db, Flushable):
-            self.cache.db.flush(timeout=db_remaining)
+        if db_remaining <= 0:
+            return False
+        try:
+            db_flushed = self.cache.db.flush(timeout=db_remaining)
+        except RuntimeError:
+            # DB が既にシャットダウン済みの場合など。保留中の書き込みは存在しない。
+            return drained
+        # 既にシャットダウン済みの DB は False を返すが、未完了の書き込みはない。
+        # 判定できるのは Spot 側の未完了タスクだけなので、None/True は成功扱いとする。
+        return drained and (db_flushed is not False or self._shutdown_called)
 
     def _get_func_identifier(self, func: Callable) -> str:
+        """関数の同一性を表す文字列を返す。
+
+        基本は ``モジュール名.qualname``。関数のソースはハッシュしない
+        （ロジック変更時の無効化は ``version=`` で明示する設計）。
+
+        lambda だけは例外で、名前がすべて ``<lambda>`` になり別々の lambda を
+        区別できないため、バイトコードの要約を付加する。これにより、同じスコープで
+        定義した 2 つの異なる lambda が同じキャッシュを共有して誤った結果を返す
+        ことを防ぐ。
+        """
         module = getattr(func, "__module__", None) or func.__class__.__module__
         qualname = getattr(func, "__qualname__", None) or func.__class__.__qualname__
-        return f"{module}.{qualname}"
+        identifier = f"{module}.{qualname}"
+        code = getattr(func, "__code__", None)
+        if getattr(func, "__name__", "") == "<lambda>" and isinstance(
+            code, types.CodeType
+        ):
+            try:
+                identifier = f"{identifier}#{_lambda_digest(code)}"
+            except Exception:
+                # 定数を正規化できない等。区別できないので名前だけを使う。
+                logger.debug("Failed to fingerprint lambda %s", identifier)
+        return identifier
+
+    def _check_closure_ambiguity(self, func: Callable, version: Any) -> None:
+        """同じ関数定義が、異なるクロージャ変数の値で再度 mark されたら警告する。
+
+        ``def make(scale): @spot.mark def f(x): return x * scale`` のような
+        ファクトリでは、``make(2)`` と ``make(3)`` が同じ ``モジュール名.qualname``
+        を持ち、キャッシュを共有してしまう。クロージャ変数は「隠れた引数」だが、
+        クライアントやロガーなど正規化できない値を捕捉するのが普通なので、
+        キーには含めない。代わりに、プリミティブ値が食い違う明白なケースだけを
+        検知して警告する。
+        """
+        code = getattr(func, "__code__", None)
+        closure = getattr(func, "__closure__", None)
+        if not isinstance(code, types.CodeType) or not closure:
+            return
+
+        snapshot: dict[str, Any] = {}
+        for name, cell in zip(code.co_freevars, closure):
+            try:
+                value = cell.cell_contents
+            except ValueError:  # まだ値が束縛されていないセル
+                continue
+            if isinstance(value, _PRIMITIVE_TYPES):
+                snapshot[name] = value
+
+        key = (code, version)
+        with self._closure_lock:
+            previous = self._closure_snapshots.get(key)
+            if previous is None:
+                self._closure_snapshots[key] = snapshot
+                return
+
+        differing = sorted(
+            name
+            for name in snapshot.keys() & previous.keys()
+            if type(snapshot[name]) is not type(previous[name])
+            or snapshot[name] != previous[name]
+        )
+        if differing:
+            warnings.warn(
+                f"'{self._get_func_identifier(func)}' was marked more than once "
+                f"with different closure values for {differing}. These functions "
+                "share one cache entry per argument set because function identity "
+                "is 'module.qualname' + version. Pass the value as an argument or "
+                "use a distinct `version=` for each.",
+                AmbiguousFunctionIdentityWarning,
+                stacklevel=4,
+            )
 
     def _trigger_auto_eviction(self) -> None:
         if self.gc_probability <= 0.0:
@@ -458,6 +645,15 @@ class Spot:
         target = keygen or input_key_fn
         if isinstance(target, KeyGenPolicy):
             return target.bind(func)
+        if target is None:
+            # 既定: 引数をシグネチャに束縛し、既定値を適用してからキーにする。
+            # `f(3)` / `f(x=3)` / 既定値を省略した呼び出しが同じキーになる (ADR-059)。
+            try:
+                return KeyGenPolicy({}).bind(func)
+            except (TypeError, ValueError):
+                # シグネチャを取得できない callable (一部の組み込み関数など)。
+                # 位置引数・キーワード引数をそのままキーにする方式へフォールバックする。
+                return None
         return target
 
     def register(
@@ -650,6 +846,96 @@ class Spot:
             "expires_at": expires_at,
         }
 
+    def _restore_or_miss(
+        self, restorer: Optional[Restorer], value: Any, func_identifier: str
+    ) -> Any:
+        """キャッシュから読んだ値を、戻り値アノテーションの型へ復元する。
+
+        復元できない場合 (保存後にクラス定義が変わった等) は CACHE_MISS を返し、
+        呼び出し元に再実行させる。
+        """
+        if restorer is None or value is CACHE_MISS:
+            return value
+        try:
+            return restorer(value)
+        except Exception as e:
+            logger.warning(
+                "A cached value for '%s' could not be restored to its annotated "
+                "return type and is treated as a cache miss: %s",
+                func_identifier,
+                e,
+            )
+            return CACHE_MISS
+
+    def _get_cached(
+        self,
+        cache_key: str,
+        func_identifier: str,
+        serializer: Optional[SerializerProtocol],
+        restorer: Optional[Restorer],
+    ) -> Any:
+        cached = self.cache.get(cache_key, serializer)
+        return self._restore_or_miss(restorer, cached, func_identifier)
+
+    def _herd_result(
+        self, restorer: Optional[Restorer], value: Any, func_identifier: str
+    ) -> Any:
+        """Herd の待機者が受け取った値を復元する (復元は冪等)。"""
+        restored = self._restore_or_miss(restorer, value, func_identifier)
+        return value if restored is CACHE_MISS else restored
+
+    def _encode_for_save(
+        self,
+        func: Callable,
+        ctx: _ExecutionContext,
+        res: Any,
+        serializer: Optional[SerializerProtocol],
+        retention: RetentionSpec,
+        restorer: Optional[Restorer],
+    ) -> tuple[Any, Optional[dict]]:
+        """実行結果を保存形式へ変換し、(呼び出し元へ返す値, 保存用の引数) を返す。
+
+        呼び出し元へ返す値は、**保存するバイト列から復元した値**である。
+        初回の呼び出しと、2 回目以降 (キャッシュヒット) とで、同じ値が返る
+        ことを保証するため (ADR-059)。
+
+        保存できない値だった場合は保存エラーとして扱う。``save_sync=True`` なら
+        例外を送出し、そうでなければ通知したうえで ``(res, None)`` を返す
+        (保存はスキップされ、関数の戻り値がそのまま返る)。
+        """
+        save_kwargs: dict = {
+            "func_name": func.__name__,
+            "cache_key": ctx.cache_key,
+            "input_id": str(ctx.input_id),
+            "version": ctx.version,
+            "result": res,
+        }
+        try:
+            save_kwargs = self._build_save_kwargs(
+                ctx.cache_key,
+                func,
+                ctx.func_identifier,
+                ctx.input_id,
+                ctx.version,
+                res,
+                ctx.content_type,
+                ctx.save_blob,
+                serializer,
+                retention,
+            )
+            use_serializer = serializer or self.cache.serializer
+            data = use_serializer.dumps(res)
+            value = use_serializer.loads(data)
+            if restorer is not None:
+                value = restorer(value)
+            save_kwargs["data_bytes"] = data
+            return value, save_kwargs
+        except Exception as e:
+            self._handle_save_error(e, save_kwargs)
+            if ctx.save_sync:
+                raise
+            return res, None
+
     def _persist_result_sync(self, save_sync: bool, save_kwargs: dict) -> None:
         if save_sync:
             try:
@@ -690,6 +976,31 @@ class Spot:
                 self._handle_save_error(e, save_kwargs)
                 raise
 
+    def _on_unkeyable(self, func: Callable, err: KeyGenerationError) -> None:
+        """キャッシュキーを生成できなかった呼び出しの扱いを決める。
+
+        誤った結果を返すくらいならキャッシュしない、という方針 (ADR-055)。
+        ``strict_keys=True`` なら例外を送出し、そうでなければ警告を出して
+        呼び出し元にキャッシュなしでの実行を続けさせる。フックと
+        Thundering Herd 保護はキャッシュキーを前提とするため適用されない。
+        """
+        if self._strict_keys:
+            raise err
+        identifier = self._get_func_identifier(func)
+        message = (
+            f"Caching was bypassed for a call to '{identifier}' because no stable "
+            f"cache key could be derived: {err}"
+        )
+        # ログは関数ごとに初回のみ WARNING とし、以降は DEBUG に落とす。
+        # ループ内で繰り返し呼ばれたときにログを埋め尽くさないため。
+        # (warnings.warn 側は Python の既定フィルタが呼び出し箇所ごとに重複を抑止する)
+        with self._closure_lock:
+            first_time = identifier not in self._bypass_logged
+            self._bypass_logged.add(identifier)
+        logger.log(logging.WARNING if first_time else logging.DEBUG, message)
+        # stacklevel=4: _on_unkeyable ← _execute_* ← wrapper ← ユーザーの呼び出し箇所
+        warnings.warn(message, CacheBypassWarning, stacklevel=4)
+
     def _execute_sync(
         self,
         func: Callable,
@@ -703,18 +1014,26 @@ class Spot:
         retention: RetentionSpec,
         save_sync: bool | None,
         hooks: Optional[Sequence[HookBase]] = None,
+        restorer: Optional[Restorer] = None,
     ) -> Any:
-        ctx = self._prepare_execution(
-            func,
-            args,
-            kwargs,
-            save_blob,
-            effective_key_fn,
-            version,
-            content_type,
-            save_sync,
-            hooks,
-        )
+        try:
+            ctx = self._prepare_execution(
+                func,
+                args,
+                kwargs,
+                save_blob,
+                effective_key_fn,
+                version,
+                content_type,
+                save_sync,
+                hooks,
+            )
+        except ArgumentBindingError:
+            # 引数の過不足など。元の関数に Python 本来の TypeError を出させる。
+            return func(*args, **kwargs)
+        except KeyGenerationError as e:
+            self._on_unkeyable(func, e)
+            return func(*args, **kwargs)
         self._dispatch_hooks(
             hooks,
             "pre_execute",
@@ -722,7 +1041,9 @@ class Spot:
                 func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
             ),
         )
-        cached = self.cache.get(ctx.cache_key, serializer)
+        cached = self._get_cached(
+            ctx.cache_key, ctx.func_identifier, serializer, restorer
+        )
         if cached is not CACHE_MISS:
             self._dispatch_hooks(
                 hooks,
@@ -743,6 +1064,7 @@ class Spot:
             if not herd.is_executor:
                 if herd.is_error:
                     raise herd.result
+                shared = self._herd_result(restorer, herd.result, ctx.func_identifier)
                 self._dispatch_hooks(
                     hooks,
                     "on_cache_hit",
@@ -752,14 +1074,19 @@ class Spot:
                         ctx.cache_key,
                         args,
                         ctx.hook_kwargs,
-                        herd.result,
+                        shared,
                         ctx.version,
                     ),
                 )
-                return herd.result
+                return shared
 
             try:
-                res = func(*args, **kwargs)
+                raw = func(*args, **kwargs)
+                # 保存形式から復元した値を返す。初回とキャッシュヒット時で
+                # 同じ値になることを保証する (ADR-059)。
+                res, save_kwargs = self._encode_for_save(
+                    func, ctx, raw, serializer, retention, restorer
+                )
                 self._dispatch_hooks(
                     hooks,
                     "on_cache_miss",
@@ -774,35 +1101,362 @@ class Spot:
                     ),
                 )
                 herd.result_box.append((True, res))
-                
-                # 実行成功後、同期モード(save_sync=True)の場合はキャッシュ保存エラーを伝播させる
+
+                # 同期モード(save_sync=True)の場合はキャッシュ保存エラーを伝播させる
+                if save_kwargs is not None:
+                    try:
+                        self._persist_result_sync(ctx.save_sync, save_kwargs)
+                    except Exception as e:
+                        if ctx.save_sync:
+                            raise
+                        logger.error(f"Failed to submit background cache save, but execution succeeded: {e}")
+
+                return res
+
+            except BaseException as e:
+                # 待機者と共有するのは通常の例外 (Exception) だけ。
+                # CancelledError / KeyboardInterrupt / SystemExit は「この実行者が
+                # 中断された」ことを表すもので、関数の結果ではない。共有すると、
+                # 1 件のキャンセルが同じキーを待つ無関係な呼び出しすべてに伝染する。
+                # result_box を空のままにすると、待機者は起床して自分で再実行する。
+                if not herd.result_box and isinstance(e, Exception):
+                    herd.result_box.append((False, e))
+                raise
+            finally:
+                self._trigger_auto_eviction()
+
+    # --- Streaming (ADR-060) ---------------------------------------------
+
+    def _get_cached_stream(
+        self,
+        cache_key: str,
+        func_identifier: str,
+        serializer: Optional[SerializerProtocol],
+        restorer: Optional[Restorer],
+    ) -> Any:
+        """保存済みのストリーム (要素のリスト) を取得し、各要素を復元する。"""
+        cached = self.cache.get(cache_key, serializer)
+        if cached is CACHE_MISS:
+            return CACHE_MISS
+        if not isinstance(cached, list):
+            logger.warning(
+                "The cached value for stream '%s' is not a list of items and is "
+                "treated as a cache miss.",
+                func_identifier,
+            )
+            return CACHE_MISS
+        if restorer is None:
+            return cached
+        items = []
+        for item in cached:
+            restored = self._restore_or_miss(restorer, item, func_identifier)
+            if restored is CACHE_MISS:
+                return CACHE_MISS
+            items.append(restored)
+        return items
+
+    def _stream_item(
+        self,
+        raw: Any,
+        func: Callable,
+        ctx: _ExecutionContext,
+        serializer: Optional[SerializerProtocol],
+        restorer: Optional[Restorer],
+    ) -> tuple[Any, bool]:
+        """ストリームの 1 要素を、再生時と同じ値に揃える。
+
+        Returns:
+            (呼び出し元へ流す値, 保存可能か)。保存できない要素だった場合、
+            ``save_sync=True`` なら例外を送出し、そうでなければ通知したうえで
+            ``(raw, False)`` を返す (以降、このストリームは保存されない)。
+        """
+        try:
+            use_serializer = serializer or self.cache.serializer
+            value = use_serializer.loads(use_serializer.dumps(raw))
+            if restorer is not None:
+                value = restorer(value)
+            return value, True
+        except Exception as e:
+            self._handle_save_error(
+                e,
+                {
+                    "func_name": func.__name__,
+                    "cache_key": ctx.cache_key,
+                    "input_id": str(ctx.input_id),
+                    "version": ctx.version,
+                    "result": raw,
+                },
+            )
+            if ctx.save_sync:
+                raise
+            return raw, False
+
+    def _stream_save_kwargs(
+        self,
+        func: Callable,
+        ctx: _ExecutionContext,
+        raw_items: list,
+        serializer: Optional[SerializerProtocol],
+        retention: RetentionSpec,
+    ) -> dict:
+        save_kwargs = self._build_save_kwargs(
+            ctx.cache_key,
+            func,
+            ctx.func_identifier,
+            ctx.input_id,
+            ctx.version,
+            raw_items,
+            ctx.content_type,
+            ctx.save_blob,
+            serializer,
+            retention,
+        )
+        use_serializer = serializer or self.cache.serializer
+        save_kwargs["data_bytes"] = use_serializer.dumps(raw_items)
+        return save_kwargs
+
+    def _execute_stream_sync(
+        self,
+        func: Callable,
+        args: tuple,
+        kwargs: dict,
+        save_blob: bool | None,
+        effective_key_fn: Optional[Callable],
+        version: str | None,
+        content_type: Optional[str | ContentType],
+        serializer: Optional[SerializerProtocol],
+        retention: RetentionSpec,
+        save_sync: bool | None,
+        hooks: Optional[Sequence[HookBase]] = None,
+        restorer: Optional[Restorer] = None,
+    ) -> Iterator[Any]:
+        """ジェネレータ関数の実行エンジン。
+
+        キャッシュミス時は、元のジェネレータの要素を呼び出し元へ流しながら蓄積し、
+        **最後まで正常に読み切られた場合にのみ**保存する。例外や途中での打ち切り
+        (break / close) では保存しない。不完全な応答を完全な応答として
+        キャッシュしないため。キャッシュヒット時は、保存した要素を順に再生する。
+
+        Thundering Herd 保護は適用しない (同時に来た同一の呼び出しは、それぞれ実行される)。
+        """
+        try:
+            ctx = self._prepare_execution(
+                func,
+                args,
+                kwargs,
+                save_blob,
+                effective_key_fn,
+                version,
+                content_type,
+                save_sync,
+                hooks,
+            )
+        except ArgumentBindingError:
+            yield from func(*args, **kwargs)
+            return
+        except KeyGenerationError as e:
+            self._on_unkeyable(func, e)
+            yield from func(*args, **kwargs)
+            return
+
+        self._dispatch_hooks(
+            hooks,
+            "pre_execute",
+            PreExecuteContext(
+                func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
+            ),
+        )
+        cached = self._get_cached_stream(
+            ctx.cache_key, ctx.func_identifier, serializer, restorer
+        )
+        if cached is not CACHE_MISS:
+            self._dispatch_hooks(
+                hooks,
+                "on_cache_hit",
+                self._build_cache_hit_context(
+                    func.__name__,
+                    ctx.input_id,
+                    ctx.cache_key,
+                    args,
+                    ctx.hook_kwargs,
+                    cached,
+                    ctx.version,
+                ),
+            )
+            yield from cached
+            return
+
+        try:
+            raw_items: list = []
+            items: list = []
+            saveable = True
+            source = func(*args, **kwargs)
+            try:
+                for raw in source:
+                    value = raw
+                    if saveable:
+                        value, saveable = self._stream_item(
+                            raw, func, ctx, serializer, restorer
+                        )
+                    raw_items.append(raw)
+                    items.append(value)
+                    yield value
+            finally:
+                close = getattr(source, "close", None)
+                if close is not None:
+                    close()
+
+            # ここに到達するのは、ストリームが最後まで正常に読み切られた場合のみ。
+            self._dispatch_hooks(
+                hooks,
+                "on_cache_miss",
+                CacheMissContext(
+                    func.__name__,
+                    str(ctx.input_id),
+                    ctx.cache_key,
+                    args,
+                    ctx.hook_kwargs,
+                    items,
+                    ctx.version,
+                ),
+            )
+            if saveable:
                 try:
-                    save_kwargs = self._build_save_kwargs(
-                        ctx.cache_key,
-                        func,
-                        ctx.func_identifier,
-                        ctx.input_id,
-                        ctx.version,
-                        res,
-                        ctx.content_type,
-                        ctx.save_blob,
-                        serializer,
-                        retention,
+                    save_kwargs = self._stream_save_kwargs(
+                        func, ctx, raw_items, serializer, retention
                     )
                     self._persist_result_sync(ctx.save_sync, save_kwargs)
                 except Exception as e:
                     if ctx.save_sync:
                         raise
-                    logger.error(f"Failed to submit background cache save, but execution succeeded: {e}")
-                    
-                return res
+                    logger.error(f"Failed to save the stream to the cache, but it completed: {e}")
+        finally:
+            self._trigger_auto_eviction()
 
-            except BaseException as e:
-                if not herd.result_box:
-                    herd.result_box.append((False, e))
-                raise
-            finally:
-                self._trigger_auto_eviction()
+    async def _execute_stream_async(
+        self,
+        func: Callable,
+        args: tuple,
+        kwargs: dict,
+        save_blob: bool | None,
+        effective_key_fn: Optional[Callable],
+        version: str | None,
+        content_type: Optional[str | ContentType],
+        serializer: Optional[SerializerProtocol],
+        retention: RetentionSpec,
+        save_sync: bool | None,
+        hooks: Optional[Sequence[HookBase]] = None,
+        restorer: Optional[Restorer] = None,
+    ) -> AsyncGenerator[Any, None]:
+        """非同期ジェネレータ関数の実行エンジン (`_execute_stream_sync` の非同期版)。"""
+        try:
+            ctx = self._prepare_execution(
+                func,
+                args,
+                kwargs,
+                save_blob,
+                effective_key_fn,
+                version,
+                content_type,
+                save_sync,
+                hooks,
+            )
+        except (ArgumentBindingError, KeyGenerationError) as e:
+            if isinstance(e, KeyGenerationError):
+                self._on_unkeyable(func, e)
+            async with aclosing(func(*args, **kwargs)) as passthrough:
+                async for item in passthrough:
+                    yield item
+            return
+
+        loop = asyncio.get_running_loop()
+        _, executor = self._ensure_bg_resources()
+        await self._dispatch_hooks_async(
+            hooks,
+            "pre_execute",
+            PreExecuteContext(
+                func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
+            ),
+            loop,
+            executor,
+        )
+        cached = await loop.run_in_executor(
+            executor,
+            self._get_cached_stream,
+            ctx.cache_key,
+            ctx.func_identifier,
+            serializer,
+            restorer,
+        )
+        if cached is not CACHE_MISS:
+            await self._dispatch_hooks_async(
+                hooks,
+                "on_cache_hit",
+                self._build_cache_hit_context(
+                    func.__name__,
+                    ctx.input_id,
+                    ctx.cache_key,
+                    args,
+                    ctx.hook_kwargs,
+                    cached,
+                    ctx.version,
+                ),
+                loop,
+                executor,
+            )
+            for item in cached:
+                yield item
+            return
+
+        try:
+            raw_items: list = []
+            items: list = []
+            saveable = True
+            async with aclosing(func(*args, **kwargs)) as source:
+                async for raw in source:
+                    value = raw
+                    if saveable:
+                        # 要素は小さい想定のため、ループ上でそのまま変換する
+                        value, saveable = self._stream_item(
+                            raw, func, ctx, serializer, restorer
+                        )
+                    raw_items.append(raw)
+                    items.append(value)
+                    yield value
+
+            await self._dispatch_hooks_async(
+                hooks,
+                "on_cache_miss",
+                CacheMissContext(
+                    func.__name__,
+                    str(ctx.input_id),
+                    ctx.cache_key,
+                    args,
+                    ctx.hook_kwargs,
+                    items,
+                    ctx.version,
+                ),
+                loop,
+                executor,
+            )
+            if saveable:
+                try:
+                    save_kwargs = await loop.run_in_executor(
+                        executor,
+                        self._stream_save_kwargs,
+                        func,
+                        ctx,
+                        raw_items,
+                        serializer,
+                        retention,
+                    )
+                    await self._persist_result_async(ctx.save_sync, save_kwargs)
+                except Exception as e:
+                    if ctx.save_sync:
+                        raise
+                    logger.error(f"Failed to save the stream to the cache, but it completed: {e}")
+        finally:
+            self._trigger_auto_eviction()
 
     async def _execute_async(
         self,
@@ -817,18 +1471,25 @@ class Spot:
         retention: RetentionSpec,
         save_sync: bool | None,
         hooks: Optional[Sequence[HookBase]] = None,
+        restorer: Optional[Restorer] = None,
     ) -> Any:
-        ctx = self._prepare_execution(
-            func,
-            args,
-            kwargs,
-            save_blob,
-            effective_key_fn,
-            version,
-            content_type,
-            save_sync,
-            hooks,
-        )
+        try:
+            ctx = self._prepare_execution(
+                func,
+                args,
+                kwargs,
+                save_blob,
+                effective_key_fn,
+                version,
+                content_type,
+                save_sync,
+                hooks,
+            )
+        except ArgumentBindingError:
+            return await func(*args, **kwargs)
+        except KeyGenerationError as e:
+            self._on_unkeyable(func, e)
+            return await func(*args, **kwargs)
         loop = asyncio.get_running_loop()
         _, executor = self._ensure_bg_resources()
         await self._dispatch_hooks_async(
@@ -841,7 +1502,12 @@ class Spot:
             executor,
         )
         cached = await loop.run_in_executor(
-            executor, self.cache.get, ctx.cache_key, serializer
+            executor,
+            self._get_cached,
+            ctx.cache_key,
+            ctx.func_identifier,
+            serializer,
+            restorer,
         )
         if cached is not CACHE_MISS:
             await self._dispatch_hooks_async(
@@ -867,6 +1533,7 @@ class Spot:
             if not herd.is_executor:
                 if herd.is_error:
                     raise herd.result
+                shared = self._herd_result(restorer, herd.result, ctx.func_identifier)
                 await self._dispatch_hooks_async(
                     hooks,
                     "on_cache_hit",
@@ -876,16 +1543,28 @@ class Spot:
                         ctx.cache_key,
                         args,
                         ctx.hook_kwargs,
-                        herd.result,
+                        shared,
                         ctx.version,
                     ),
                     loop,
                     executor,
                 )
-                return herd.result
+                return shared
 
             try:
-                res = await func(*args, **kwargs)
+                raw = await func(*args, **kwargs)
+                # シリアライズと復元は CPU 処理なので、イベントループを塞がないよう
+                # エグゼキュータで行う。
+                res, save_kwargs = await loop.run_in_executor(
+                    executor,
+                    self._encode_for_save,
+                    func,
+                    ctx,
+                    raw,
+                    serializer,
+                    retention,
+                    restorer,
+                )
                 await self._dispatch_hooks_async(
                     hooks,
                     "on_cache_miss",
@@ -902,31 +1581,25 @@ class Spot:
                     executor,
                 )
                 herd.result_box.append((True, res))
-                
-                # 実行成功後、同期モード(save_sync=True)の場合はキャッシュ保存エラーを伝播させる
-                try:
-                    save_kwargs = self._build_save_kwargs(
-                        ctx.cache_key,
-                        func,
-                        ctx.func_identifier,
-                        ctx.input_id,
-                        ctx.version,
-                        res,
-                        ctx.content_type,
-                        ctx.save_blob,
-                        serializer,
-                        retention,
-                    )
-                    await self._persist_result_async(ctx.save_sync, save_kwargs)
-                except Exception as e:
-                    if ctx.save_sync:
-                        raise
-                    logger.error(f"Failed to persist cache asynchronously, but execution succeeded: {e}")
+
+                # 同期モード(save_sync=True)の場合はキャッシュ保存エラーを伝播させる
+                if save_kwargs is not None:
+                    try:
+                        await self._persist_result_async(ctx.save_sync, save_kwargs)
+                    except Exception as e:
+                        if ctx.save_sync:
+                            raise
+                        logger.error(f"Failed to persist cache asynchronously, but execution succeeded: {e}")
 
                 return res
 
             except BaseException as e:
-                if not herd.result_box:
+                # 待機者と共有するのは通常の例外 (Exception) だけ。
+                # CancelledError / KeyboardInterrupt / SystemExit は「この実行者が
+                # 中断された」ことを表すもので、関数の結果ではない。共有すると、
+                # 1 件のキャンセルが同じキーを待つ無関係な呼び出しすべてに伝染する。
+                # result_box を空のままにすると、待機者は起床して自分で再実行する。
+                if not herd.result_box and isinstance(e, Exception):
                     herd.result_box.append((False, e))
                 raise
             finally:
@@ -998,7 +1671,9 @@ class Spot:
         except Exception as e:
             self._handle_save_error(e, kwargs)
 
-    def consume(self, cost: Union[int, Callable] = 1):
+    def consume(
+        self, cost: Union[int, Callable] = 1
+    ) -> Callable[[Callable[P, R]], Callable[P, R]]:
         """関数実行前にレートリミッターのトークンを消費するデコレータ。
 
         Args:
@@ -1007,8 +1682,35 @@ class Spot:
         Returns:
             Callable: デコレートされた関数。
         """
-        def decorator(func):
+        def decorator(func: Any) -> Any:
             is_async = inspect.iscoroutinefunction(func)
+
+            # ジェネレータ関数は、ラップ後もジェネレータ関数のままにする。
+            # (`mark` がストリーミングとして扱えるように。トークンの消費は、
+            #  最初の要素が要求された時点で行われる)
+            if inspect.isgeneratorfunction(func):
+
+                @functools.wraps(func)
+                def gen_wrapper(*args, **kwargs):
+                    self.limiter.consume(
+                        cost(*args, **kwargs) if callable(cost) else cost
+                    )
+                    yield from func(*args, **kwargs)
+
+                return gen_wrapper
+
+            if inspect.isasyncgenfunction(func):
+
+                @functools.wraps(func)
+                async def agen_wrapper(*args, **kwargs):
+                    await self.limiter.consume_async(
+                        cost(*args, **kwargs) if callable(cost) else cost
+                    )
+                    async with aclosing(func(*args, **kwargs)) as stream:
+                        async for item in stream:
+                            yield item
+
+                return agen_wrapper
 
             @functools.wraps(func)
             def sync_wrapper(*args, **kwargs):
@@ -1044,10 +1746,27 @@ class Spot:
         hooks: Optional[Sequence[HookBase]] = None,
     ) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
 
-    def mark(self, _func: Optional[Callable] = None, **kwargs) -> Any:
+    def mark(
+        self,
+        _func: Optional[Callable] = None,
+        *,
+        save_blob: Optional[bool] = None,
+        keygen: Optional[Union[Callable, KeyGenPolicy]] = None,
+        input_key_fn: Optional[Union[Callable, KeyGenPolicy]] = None,
+        version: str | None = None,
+        content_type: Optional[str | ContentType] = None,
+        serializer: Optional[SerializerProtocol] = None,
+        save_sync: Optional[bool] = None,
+        retention: RetentionSpec = None,
+        hooks: Optional[Sequence[HookBase]] = None,
+        wait: Any = _UNSET,
+    ) -> Any:
         """関数を修飾し、実行結果のキャッシュ機能とメタデータ管理を追加するデコレータ。
 
         関数の実行結果は、引数とその他の設定から計算されたキャッシュキーに基づいて保存・再利用されます。
+
+        オプションはすべてキーワード専用で、未知の名前を渡すと ``TypeError`` になります
+        （綴り間違いが黙って無視されることはありません）。
 
         Args:
             _func (Optional[Callable], optional): デコレート対象の関数。
@@ -1060,17 +1779,79 @@ class Spot:
             save_sync (Optional[bool], optional): 保存処理を同期的に行うかどうか。
             retention (RetentionSpec, optional): キャッシュの保持ポリシー。
             hooks (Optional[Sequence[HookBase]], optional): 実行前後やキャッシュヒット時に発火するフックのリスト。
+            wait: 非推奨。`save_sync` を使用すること。
 
         Returns:
             Any: デコレートされた関数、またはデコレータ関数。
         """
-        def decorator(func):
-            if inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):
-                raise ConfigurationError(f"Generators not supported: {func.__name__}")
-            key_fn = self._resolve_key_fn(
-                func, kwargs.get("keygen"), kwargs.get("input_key_fn")
+        if wait is not _UNSET:
+            if save_sync is not None:
+                raise IncompatibleProviderError(
+                    "Cannot specify both 'save_sync' and deprecated 'wait'."
+                )
+            warnings.warn(
+                "'wait' is deprecated, use 'save_sync' instead.",
+                DeprecationWarning,
+                stacklevel=2,
             )
+            save_sync = bool(wait)
+
+        def decorator(func):
+            key_fn = self._resolve_key_fn(func, keygen, input_key_fn)
+            self._check_closure_ambiguity(func, version)
             is_async = inspect.iscoroutinefunction(func)
+            is_gen = inspect.isgeneratorfunction(func)
+            is_agen = inspect.isasyncgenfunction(func)
+            # 戻り値アノテーションに従って、キャッシュ値を元の型へ復元する (ADR-059)。
+            # ジェネレータ関数では、要素の型 (Iterator[T] の T) を使う。
+            restorer = Restorer(func, elements=is_gen or is_agen)
+
+            # ストリーミング (ADR-060): 流しながら蓄積し、完了したら保存、ヒット時は再生
+            if is_gen:
+
+                @functools.wraps(func)
+                def gen_wrapper(*args, **kw):
+                    yield from self._execute_stream_sync(
+                        func,
+                        args,
+                        kw,
+                        save_blob,
+                        key_fn,
+                        version,
+                        content_type,
+                        serializer,
+                        retention,
+                        save_sync,
+                        hooks,
+                        restorer,
+                    )
+
+                return gen_wrapper
+
+            if is_agen:
+
+                @functools.wraps(func)
+                async def agen_wrapper(*args, **kw):
+                    async with aclosing(
+                        self._execute_stream_async(
+                            func,
+                            args,
+                            kw,
+                            save_blob,
+                            key_fn,
+                            version,
+                            content_type,
+                            serializer,
+                            retention,
+                            save_sync,
+                            hooks,
+                            restorer,
+                        )
+                    ) as stream:
+                        async for item in stream:
+                            yield item
+
+                return agen_wrapper
 
             @functools.wraps(func)
             def sync_wrapper(*args, **kw):
@@ -1078,14 +1859,15 @@ class Spot:
                     func,
                     args,
                     kw,
-                    kwargs.get("save_blob"),
+                    save_blob,
                     key_fn,
-                    kwargs.get("version"),
-                    kwargs.get("content_type"),
-                    kwargs.get("serializer"),
-                    kwargs.get("retention"),
-                    kwargs.get("save_sync"),
-                    kwargs.get("hooks"),
+                    version,
+                    content_type,
+                    serializer,
+                    retention,
+                    save_sync,
+                    hooks,
+                    restorer,
                 )
 
             @functools.wraps(func)
@@ -1094,14 +1876,15 @@ class Spot:
                     func,
                     args,
                     kw,
-                    kwargs.get("save_blob"),
+                    save_blob,
                     key_fn,
-                    kwargs.get("version"),
-                    kwargs.get("content_type"),
-                    kwargs.get("serializer"),
-                    kwargs.get("retention"),
-                    kwargs.get("save_sync"),
-                    kwargs.get("hooks"),
+                    version,
+                    content_type,
+                    serializer,
+                    retention,
+                    save_sync,
+                    hooks,
+                    restorer,
                 )
 
             return async_wrapper if is_async else sync_wrapper
@@ -1115,7 +1898,7 @@ class Spot:
     def cached_run(self, *funcs: *Ts, **kwargs: Any) -> ContextManager[tuple[*Ts]]: ...
 
     @contextmanager
-    def cached_run(self, *funcs: Any, **kwargs) -> Iterator[Any]:
+    def cached_run(self, *funcs: Any, **kwargs: Any) -> Iterator[Any]:
         """コンテキストマネージャ内で一時的に関数を `mark` し、キャッシュ機能を適用する。
 
         デコレータを直接付与できない外部ライブラリの関数などをキャッシュする際に使用します。

@@ -129,7 +129,6 @@ if TYPE_CHECKING:
     import pandas as pd
 
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.NullHandler())
 
 
 def _ensure_utc_isoformat(dt: Optional[datetime]) -> Optional[str]:
@@ -347,14 +346,21 @@ class SQLiteTaskDB(TaskDBMaintenable, Flushable, Shutdownable):
     def _ensure_cache_dir(directory: Path) -> None:
         """
         データベース格納用の親ディレクトリを作成し、.gitignore を配置する。
+
+        ``.gitignore`` を書くのは **このメソッドがディレクトリを新規作成した場合だけ**。
+        既存のディレクトリ（利用者のデータ置き場やプロジェクト直下など）に ``*`` を
+        書き込むと、そこにある無関係なファイルまで Git から見えなくなるため。
         """
+        created = not directory.exists()
         directory.mkdir(parents=True, exist_ok=True)
+        if not created:
+            return
         gitignore_path = directory / ".gitignore"
         if not gitignore_path.exists():
             try:
                 gitignore_path.write_text("*\n")
             except OSError as e:
-                logging.warning(f"Failed to create .gitignore in {directory}: {e}")
+                logger.warning(f"Failed to create .gitignore in {directory}: {e}")
 
     @contextmanager
     def _read_connect(self) -> Iterator[sqlite3.Connection]:
@@ -625,9 +631,6 @@ class SQLiteTaskDB(TaskDBMaintenable, Flushable, Shutdownable):
                     if "duplicate column name" not in str(e).lower():
                         raise
                     pass
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_func_identifier ON tasks(func_identifier);"
-                )
 
             if "expires_at" not in columns:
                 try:
@@ -636,8 +639,24 @@ class SQLiteTaskDB(TaskDBMaintenable, Flushable, Shutdownable):
                     if "duplicate column name" not in str(e).lower():
                         raise
                     pass
+
+            # インデックスはマイグレーションの有無に関係なく必ず作成する。
+            # 以前は「カラムを追加した場合」の分岐内でのみ作成していたため、
+            # 新規作成した DB にはインデックスが 1 つも存在しなかった。
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_func_identifier ON tasks(func_identifier);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_expires_at ON tasks(expires_at);"
+            )
+            # updated_at は当初からのカラムだが、手作業で作られた古いテーブルには
+            # 存在しない可能性があるため、確認してから作成する。
+            current_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "updated_at" in current_columns:
                 conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_expires_at ON tasks(expires_at);"
+                    "CREATE INDEX IF NOT EXISTS idx_updated_at ON tasks(updated_at);"
                 )
 
         self._enqueue_write(_op)
@@ -841,6 +860,131 @@ class SQLiteTaskDB(TaskDBMaintenable, Flushable, Shutdownable):
                 (f"{escaped}%",),
             )
             return [row[0] for row in cursor.fetchall()]
+
+    @staticmethod
+    def _like_escape(text: str) -> str:
+        """LIKE のワイルドカード文字をエスケープする (ESCAPE '\\' と併用)。"""
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def get_task_summaries(
+        self, limit: int = 1000, func: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """タスクのメタデータを新しい順に返す（pandas 非依存・BLOB 本体は読まない）。
+
+        CLI の一覧表示用。``get_history`` と違い ``result_data`` を取得せず、
+        代わりにそのバイト数を ``result_size`` として返すため、大きな結果が
+        大量に保存されていてもメモリを消費しない。
+
+        Args:
+            limit: 返す最大件数。
+            func: 関数名 / 関数識別子に対する部分一致フィルタ（絞り込み後に limit を適用）。
+        """
+        if not os.path.exists(self.db_path):
+            return []
+
+        columns = (
+            "cache_key",
+            "func_name",
+            "func_identifier",
+            "input_id",
+            "version",
+            "result_type",
+            "content_type",
+            "result_value",
+            "result_size",
+            "updated_at",
+            "expires_at",
+        )
+        query = """
+            SELECT cache_key, func_name, func_identifier, input_id, version,
+                   result_type, content_type, result_value,
+                   length(result_data) AS result_size, updated_at, expires_at
+            FROM tasks
+        """
+        params: list[Any] = []
+        if func:
+            pattern = f"%{self._like_escape(func)}%"
+            query += (
+                " WHERE func_name LIKE ? ESCAPE '\\'"
+                " OR func_identifier LIKE ? ESCAPE '\\'"
+            )
+            params += [pattern, pattern]
+        query += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(limit)
+
+        with self._read_connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(zip(columns, row)) for row in rows]
+
+    def get_stats(self, top_n: int = 10) -> dict[str, Any]:
+        """キャッシュ全体の集計を返す（pandas 非依存・全件を SQL で集計）。
+
+        Returns:
+            ``total`` / ``unique_functions`` / ``result_types`` / ``content_types`` /
+            ``top_functions`` を持つ辞書。件数系は ``{名前: 件数}`` で件数の降順。
+        """
+        empty: dict[str, Any] = {
+            "total": 0,
+            "unique_functions": 0,
+            "result_types": {},
+            "content_types": {},
+            "top_functions": {},
+        }
+        if not os.path.exists(self.db_path):
+            return empty
+
+        func_expr = "COALESCE(func_identifier, func_name)"
+        with self._read_connect() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+            if not total:
+                return empty
+            unique_functions = conn.execute(
+                f"SELECT COUNT(DISTINCT {func_expr}) FROM tasks"
+            ).fetchone()[0]
+            result_types = conn.execute(
+                "SELECT result_type, COUNT(*) AS n FROM tasks "
+                "GROUP BY result_type ORDER BY n DESC"
+            ).fetchall()
+            content_types = conn.execute(
+                "SELECT content_type, COUNT(*) AS n FROM tasks "
+                "GROUP BY content_type ORDER BY n DESC"
+            ).fetchall()
+            top_functions = conn.execute(
+                f"SELECT {func_expr} AS f, COUNT(*) AS n FROM tasks "
+                "GROUP BY f ORDER BY n DESC LIMIT ?",
+                (top_n,),
+            ).fetchall()
+        return {
+            "total": total,
+            "unique_functions": unique_functions,
+            "result_types": {str(k): n for k, n in result_types},
+            "content_types": {(k if k else "-"): n for k, n in content_types},
+            "top_functions": {str(k): n for k, n in top_functions},
+        }
+
+    @staticmethod
+    def is_task_db(db_path: str | Path, timeout: float = 5.0) -> bool:
+        """指定ファイルが beautyspot のタスク DB（``tasks`` テーブルを持つ SQLite）かを判定する。
+
+        読み取り専用で開くため、対象ファイルを一切変更しない。CLI が無関係な
+        SQLite ファイルを開いてスキーマを書き込んでしまうのを防ぐために使う。
+        """
+        path = Path(db_path)
+        if not path.is_file():
+            return False
+        try:
+            conn = sqlite3.connect(
+                f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout
+            )
+            try:
+                row = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'"
+                ).fetchone()
+                return row is not None
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return False
 
     @staticmethod
     def count_tasks(db_path: Path, timeout: float = 5.0) -> int:

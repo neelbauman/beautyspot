@@ -6,13 +6,13 @@ header: |
   save_sync / flush / drain 実装
 level: 2.15
 links:
-- SPEC015: B228w_2s4cAN_TaP9dS_3m02jiuVCQOVg5PIkKmkDgs=
+- SPEC015: cfJuXrucdWK3GaTjjm6YWPbygRszPwOTsPq63a_zzAw=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/core.py
   type: file
-reviewed: 9wK_h0HR5g62D0ssg4kJQgJVqMBDZjSjwOIYp4t7Yeo=
+reviewed: xOHr6rxycKlDe6l43TGooM0rYkCFT3T-33bhoUC8Jyw=
 text: |
   ## 実装概要
 
@@ -41,3 +41,10 @@ text: |
   - `flush()` にはタイムアウトを設定でき、ハングアップを防止している
   - `on_background_error` は `SaveErrorContext` を引数に取り、失敗時の
     キーや関数の詳細情報を提供する
+
+  ## 追補: 完了の通知と所有リソースの停止
+
+  - `flush()` は、エグゼキュータの保留タスクが制限時間内に空になったか、および DB の `flush` の結果を合わせて `bool` で返す。`__exit__` は `False` を受け取ると WARNING をログに出す。
+  - `shutdown(save_sync=True, *, wait=_UNSET)`: 旧引数 `wait` は `DeprecationWarning` を出して読み替える。エグゼキュータの停止後、`_owns_db` が真なら `self.cache.db.shutdown(wait=save_sync)` を呼ぶ。
+  - `_owns_db` が真で DB が `Shutdownable` の場合、`weakref.finalize(self, db.shutdown, False)` を登録する。`shutdown()` を呼ばずに Spot が破棄されても、ライタースレッドが残らない。明示的な `shutdown()` ではファイナライザを切り離してから停止する。
+  - 各モジュールのロガーから `NullHandler` を外した。Python の lastResort ハンドラにより、ロギング未設定でも WARNING 以上が標準エラーに出力される。

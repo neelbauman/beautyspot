@@ -24,10 +24,13 @@ from beautyspot.exceptions import CacheCorruptedError
 from beautyspot.content_types import ContentType
 
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.NullHandler())
 
 # --- キャッシュミスを表す番兵オブジェクト ---
 CACHE_MISS = object()
+
+# --- 実行者が結果を残さずに中断したことを非同期待機者へ伝える番兵 ---
+# (キャンセルや KeyboardInterrupt など。待機者は起床して自分で再試行する)
+_HERD_RETRY = object()
 
 
 class HerdWaitResult(NamedTuple):
@@ -180,10 +183,18 @@ class CacheManager:
         save_blob: bool | None,
         expires_at: Optional[datetime] = None,
         serializer: Optional[SerializerProtocol] = None,
+        data_bytes: Optional[bytes] = None,
     ) -> None:
-        """同期的にキャッシュへ値を保存する。"""
-        use_serializer = serializer or self.serializer
-        data_bytes = use_serializer.dumps(result)
+        """同期的にキャッシュへ値を保存する。
+
+        Args:
+            data_bytes: シリアライズ済みのバイト列。Spot は呼び出し元へ返す値を
+                このバイト列から復元している (ADR-059) ため、同じものをここへ渡す。
+                省略時は ``result`` をシリアライズする。
+        """
+        if data_bytes is None:
+            use_serializer = serializer or self.serializer
+            data_bytes = use_serializer.dumps(result)
 
         should_use_blob = save_blob
         if should_use_blob is None:
@@ -324,6 +335,10 @@ class CacheManager:
             signal = await self._await_herd_signal_async(
                 fut, wait_event, wait_box, cache_key, loop, executor
             )
+            if signal is not None and signal[0] and signal[1] is _HERD_RETRY:
+                # 実行者が結果を残さずに中断した (キャンセル等)。タイムアウトでは
+                # ないのでリトライ回数は消費せず、ループ先頭で自分が実行者になる。
+                continue
             if signal is None:
                 retries += 1
                 if retries > self.HERD_MAX_RETRIES:
@@ -380,8 +395,13 @@ class CacheManager:
 
         if event is not None:
             event.set()
-            if result_box and futs_to_notify:
-                success, res_val = result_box[0]
+            if futs_to_notify:
+                if result_box:
+                    success, res_val = result_box[0]
+                else:
+                    # 実行者が結果を残さずに中断した。非同期待機者を起こして
+                    # 再試行させる (起こさないと HERD_TIMEOUT まで待ち続ける)。
+                    success, res_val = True, _HERD_RETRY
                 for fut in futs_to_notify:
                     if not fut.done():
                         self._notify_future(fut, success, res_val)

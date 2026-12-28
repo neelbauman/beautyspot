@@ -39,6 +39,16 @@ def get_service(db_path: str, blob_dir: Optional[str] = None) -> MaintenanceServ
         console.print(f"[red]Error:[/red] Database not found: {db_path}")
         raise typer.Exit(1)
 
+    # 無関係な SQLite ファイルを開くと、スキーマ初期化で tasks テーブルの作成や
+    # WAL 化が行われてしまう。読み取り専用で確認してから開く。
+    from beautyspot.db import SQLiteTaskDB
+
+    if not SQLiteTaskDB.is_task_db(path):
+        console.print(
+            f"[red]Error:[/red] Not a beautyspot database (no 'tasks' table): {db_path}"
+        )
+        raise typer.Exit(1)
+
     return MaintenanceService.from_path(path, blob_dir)
 
 
@@ -147,26 +157,17 @@ def _list_tasks(db: str, limit: int, func: Optional[str]):
 
 
 def _list_tasks_inner(spot: MaintenanceService, limit: int, func: Optional[str]):
-    df = spot.db.get_history(limit=limit)
+    records = spot.list_tasks(limit=limit, func=func)
 
-    if df.empty:
-        console.print("[yellow]No tasks recorded yet.[/yellow]")
+    if not records:
+        if func:
+            console.print(f"[yellow]No tasks found for function: {func}[/yellow]")
+        else:
+            console.print("[yellow]No tasks recorded yet.[/yellow]")
         raise typer.Exit(0)
 
-    if func:
-        # Note: Filtering DataFrame returns DataFrame, so this is safe from 'if df:' issue
-        if "func_identifier" in df.columns:
-            func_mask = df["func_name"].str.contains(func, na=False)  # type: ignore
-            func_id_mask = df["func_identifier"].fillna("").str.contains(func, na=False)  # type: ignore
-            df = df[func_mask | func_id_mask]  # type: ignore
-        else:
-            df = df[df["func_name"].str.contains(func, na=False)]  # type: ignore
-        if df.empty:
-            console.print(f"[yellow]No tasks found for function: {func}[/yellow]")
-            raise typer.Exit(0)
-
     table = Table(
-        title=f"🌑 beautyspot Tasks ({len(df)} records)",
+        title=f"🌑 beautyspot Tasks ({len(records)} records)",
         show_header=True,
         header_style="bold magenta",
         border_style="blue",
@@ -181,38 +182,28 @@ def _list_tasks_inner(spot: MaintenanceService, limit: int, func: Optional[str])
     table.add_column("Updated", style="dim")
     table.add_column("Expires", style="red")
 
-    # iterrows yields (index, Series)
-    for _, row in df.iterrows():
+    for row in records:
+        input_id_full = str(row.get("input_id"))
         input_id = (
-            str(row["input_id"])[:20] + "..."
-            if len(str(row["input_id"])) > 20
-            else str(row["input_id"])
+            input_id_full[:20] + "..." if len(input_id_full) > 20 else input_id_full
         )
-
-        # [FIX] Avoid pd.notna() in conditional to satisfy strict type checkers
-        # row.get returns Any, which might be scalar or None here.
         expires_at: Any = row.get("expires_at")
-        expires_str = str(expires_at) if expires_at is not None else "-"
-
-        cache_key_short = str(row["cache_key"])[:8]
-
-        func_identifier = (
-            row.get("func_identifier") if "func_identifier" in row else None
+        func_identifier = row.get("func_identifier")
+        func_display = (
+            func_identifier
+            if isinstance(func_identifier, str) and func_identifier
+            else str(row.get("func_name"))
         )
-        if isinstance(func_identifier, str) and func_identifier:
-            func_display = func_identifier
-        else:
-            func_display = str(row["func_name"])
 
         table.add_row(
             func_display,
-            cache_key_short,
+            str(row.get("cache_key"))[:8],
             input_id,
-            str(row["version"] or "-"),
-            str(row["result_type"]),
-            str(row["content_type"] or "-"),
-            str(row["updated_at"]),
-            expires_str,
+            str(row.get("version") or "-"),
+            str(row.get("result_type")),
+            str(row.get("content_type") or "-"),
+            str(row.get("updated_at")),
+            str(expires_at) if expires_at is not None else "-",
         )
 
     console.print(table)
@@ -227,6 +218,12 @@ def _list_tasks_inner(spot: MaintenanceService, limit: int, func: Optional[str])
 def ui_cmd(
     db: str = typer.Argument(..., help="Path to SQLite database file"),
     port: int = typer.Option(8501, "--port", "-p", help="Streamlit server port"),
+    host: str = typer.Option(
+        "localhost",
+        "--host",
+        help="Address to bind. The dashboard has no authentication and can view "
+        "and delete cached data; expose it beyond localhost only on trusted networks.",
+    ),
     auto_port: bool = typer.Option(
         True, "--auto-port/--no-auto-port", help="Auto-find available port"
     ),
@@ -259,7 +256,7 @@ def ui_cmd(
             f"[bold green]Starting beautyspot Dashboard[/bold green]\n\n"
             f"📁 Database: [cyan]{db}[/cyan]\n"
             f"🌐 Port: [cyan]{actual_port}[/cyan]\n"
-            f"🔗 URL: [cyan]http://localhost:{actual_port}[/cyan]\n\n"
+            f"🔗 URL: [cyan]http://{host}:{actual_port}[/cyan]\n\n"
             f"[dim]Press Ctrl+C to stop[/dim]",
             title="🌑 beautyspot",
             border_style="blue",
@@ -278,6 +275,10 @@ def ui_cmd(
                 str(dashboard_path),
                 "--server.port",
                 str(actual_port),
+                # Streamlit の既定は全インターフェースでの待ち受け。認証のない
+                # ダッシュボードをネットワークに公開しないよう、明示的に束縛する。
+                "--server.address",
+                host,
                 "--server.headless",
                 "true",
                 "--",
@@ -417,55 +418,39 @@ def stats_cmd(
 
 
 def _stats_cmd_inner(service: MaintenanceService):
-    try:
-        df = service.get_history(limit=10000)
-    except ImportError as e:
-        console.print(f"[red]Error:[/red] {e}")
-        raise typer.Exit(1)
+    stats = service.get_stats(top_n=10)
 
-    if df.empty:
+    if not stats["total"]:
         console.print("[yellow]No tasks recorded yet.[/yellow]")
         raise typer.Exit(0)
 
-    total_tasks = len(df)
-    if "func_identifier" in df.columns and df["func_identifier"].notna().any():  # type: ignore
-        func_col = "func_identifier"
-    else:
-        func_col = "func_name"
-    unique_functions = df[func_col].nunique()  # type: ignore
-    result_types = df["result_type"].value_counts().to_dict()  # type: ignore
-    content_types = df["content_type"].value_counts().to_dict()  # type: ignore
-
     summary = (
-        f"[bold]Total Tasks:[/bold] [cyan]{total_tasks:,}[/cyan]\n"
-        f"[bold]Unique Functions:[/bold] [cyan]{unique_functions}[/cyan]"
+        f"[bold]Total Tasks:[/bold] [cyan]{stats['total']:,}[/cyan]\n"
+        f"[bold]Unique Functions:[/bold] [cyan]{stats['unique_functions']}[/cyan]"
     )
     console.print(Panel(summary, title="📊 Overview", border_style="green"))
 
-    if result_types:
+    if stats["result_types"]:
         rt_table = Table(title="Result Types", border_style="blue")
         rt_table.add_column("Type", style="yellow")
         rt_table.add_column("Count", style="cyan", justify="right")
-        for rt, count in result_types.items():
+        for rt, count in stats["result_types"].items():
             rt_table.add_row(str(rt), str(count))
         console.print(rt_table)
 
-    if content_types:
+    if stats["content_types"]:
         ct_table = Table(title="Content Types", border_style="blue")
         ct_table.add_column("Type", style="blue")
         ct_table.add_column("Count", style="cyan", justify="right")
-        for ct, count in content_types.items():
-            # [FIX] Avoid pd.notna(ct) in conditional
-            ct_str = str(ct) if ct else "-"
-            ct_table.add_row(ct_str, str(count))
+        for ct, count in stats["content_types"].items():
+            ct_table.add_row(str(ct), str(count))
         console.print(ct_table)
 
-    top_funcs = df[func_col].value_counts().head(10).to_dict()  # type: ignore
-    if top_funcs:
+    if stats["top_functions"]:
         func_table = Table(title="Top Functions", border_style="blue")
         func_table.add_column("Function", style="cyan")
         func_table.add_column("Count", style="green", justify="right")
-        for func_name, count in top_funcs.items():
+        for func_name, count in stats["top_functions"].items():
             func_table.add_row(str(func_name), str(count))
         console.print(func_table)
 
@@ -660,11 +645,10 @@ def gc_cmd(
                         # タスクが存在しないDBはスキップ
                         # (空DBに対して scan_garbage を走らせると、
                         #  全blobが孤立と誤判定される)
-                        try:
-                            df = service.get_history(limit=1)
-                            if df.empty:
-                                continue
-                        except Exception:
+                        # pandas に依存しない件数取得を使う。以前は get_history()
+                        # の ImportError を握りつぶしており、pandas 未導入の環境では
+                        # 孤立 blob の掃除が黙ってスキップされていた。
+                        if _get_task_count(db_path) <= 0:
                             continue
 
                         if dry_run:
@@ -873,6 +857,147 @@ def version_cmd():
             border_style="blue",
         )
     )
+
+
+# =============================================================================
+# Coding-agent skill
+# =============================================================================
+
+skill_app = typer.Typer(
+    help="🤖 Coding-agent skill bundled with beautyspot",
+    add_completion=False,
+    no_args_is_help=True,
+)
+app.add_typer(skill_app, name="skill")
+
+_SKILL_NAME = "beautyspot"
+
+
+def _skill_source() -> Path:
+    """パッケージに同梱されているスキルのディレクトリ。"""
+    return Path(__file__).resolve().parent / "skills" / _SKILL_NAME
+
+
+def _skill_files(source: Path) -> list[Path]:
+    return sorted(p for p in source.rglob("*") if p.is_file())
+
+
+def _strip_frontmatter(text: str) -> str:
+    """先頭の YAML フロントマター (``---`` で囲まれた部分) を取り除く。"""
+    if not text.startswith("---"):
+        return text
+    end = text.find("\n---", 3)
+    if end == -1:
+        return text
+    return text[end + 4 :].lstrip("\n")
+
+
+@skill_app.command("install")
+def skill_install_cmd(
+    user: bool = typer.Option(
+        False,
+        "--user",
+        help="Install for the current user (~/.claude/skills) instead of this project",
+    ),
+    target: Optional[str] = typer.Option(
+        None,
+        "--target",
+        "-t",
+        help="Skills directory to install into (default: ./.claude/skills)",
+    ),
+    force: bool = typer.Option(
+        False, "--force", "-y", help="Overwrite files that differ from the bundled skill"
+    ),
+):
+    """
+    📥 Install the bundled skill so that coding agents know how to use beautyspot.
+
+    The skill is copied to [bold]<skills dir>/beautyspot/[/bold]. By default the
+    skills directory is [bold]./.claude/skills[/bold] (shared with the team when
+    committed). Existing files are never overwritten without --force.
+    """
+    if user and target is not None:
+        console.print("[red]Use either --user or --target, not both.[/red]")
+        raise typer.Exit(2)
+
+    source = _skill_source()
+    if not (source / "SKILL.md").is_file():
+        console.print(f"[red]Bundled skill not found at {source}[/red]")
+        raise typer.Exit(1)
+
+    if user:
+        skills_dir = Path.home() / ".claude" / "skills"
+    elif target is not None:
+        skills_dir = Path(target).expanduser()
+    else:
+        skills_dir = Path(".claude") / "skills"
+    dest = skills_dir / _SKILL_NAME
+
+    files = _skill_files(source)
+    changed: list[Path] = []
+    for src_file in files:
+        dst_file = dest / src_file.relative_to(source)
+        if dst_file.exists() and dst_file.read_bytes() != src_file.read_bytes():
+            changed.append(dst_file)
+
+    if changed and not force:
+        console.print(
+            f"[yellow]The skill at {dest} differs from the bundled version:[/yellow]"
+        )
+        for path in changed:
+            console.print(f"  - {path}")
+        console.print("Re-run with [bold]--force[/bold] to overwrite these files.")
+        raise typer.Exit(1)
+
+    written = 0
+    for src_file in files:
+        dst_file = dest / src_file.relative_to(source)
+        if dst_file.exists() and dst_file.read_bytes() == src_file.read_bytes():
+            continue
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        dst_file.write_bytes(src_file.read_bytes())
+        written += 1
+
+    if written:
+        console.print(f"[green]✓ Installed the beautyspot skill to {dest}[/green]")
+    else:
+        console.print(f"[green]✓ The skill at {dest} is already up to date.[/green]")
+
+
+@skill_app.command("show")
+def skill_show_cmd(
+    brief: bool = typer.Option(
+        False, "--brief", help="Print only the main instructions, without the reference"
+    ),
+):
+    """
+    📄 Print the skill as a single Markdown document.
+
+    For agents that read plain instruction files (e.g. AGENTS.md):
+    [bold]beautyspot skill show >> AGENTS.md[/bold]
+    """
+    source = _skill_source()
+    main_doc = source / "SKILL.md"
+    if not main_doc.is_file():
+        console.print(f"[red]Bundled skill not found at {source}[/red]")
+        raise typer.Exit(1)
+
+    parts = [_strip_frontmatter(main_doc.read_text(encoding="utf-8")).rstrip()]
+    if not brief:
+        for extra in _skill_files(source):
+            if extra.name == "SKILL.md" or extra.suffix != ".md":
+                continue
+            parts.append(extra.read_text(encoding="utf-8").rstrip())
+    # rich を通さず、Markdown をそのまま出力する (記法が解釈されないように)
+    typer.echo("\n\n".join(parts))
+
+
+@skill_app.command("path")
+def skill_path_cmd():
+    """
+    📂 Print the directory of the bundled skill.
+    """
+    typer.echo(str(_skill_source()))
 
 
 def main():

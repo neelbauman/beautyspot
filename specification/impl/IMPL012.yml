@@ -6,13 +6,13 @@ header: |
   MsgpackSerializer 実装
 level: 2.12
 links:
-- SPEC012: IlEEyNoh-5i97xTY3u_oOqlcEp8ud-AmBaT-2xG7m78=
+- SPEC012: RSpuxr_bxNF9Sv8lgAduEc2N2WPSRIQTL6F-SSk20x0=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/serializer.py
   type: file
-reviewed: PFa8843EF17mJu7bnrS5Gvelye_oFvi8MQDk57aIAOE=
+reviewed: TfFsP2UThS22UA6YUvWXPzinKrPMELK49t4NyBml3hI=
 text: |
   ## 実装概要
 
@@ -51,3 +51,11 @@ text: |
   - `_ext_hook` 内のデシリアライズは再帰的に `msgpack.unpackb(ext_hook=self._ext_hook)` を
     呼ぶことで、ネストされたカスタム型も復元できる
   - `SerializationError` のメッセージには未登録型のヒント（`spot.register()` の使い方）を含める
+
+  ## 追補: dict のキー (ADR-057)
+
+  `loads()` と拡張型の `_ext_hook()` の両方で、`msgpack.unpackb(..., strict_map_key=False)` を指定する。既定の `True` では、`dumps()` で保存できる `{1: "a"}` のような dict を復元できず、該当する関数が永久にキャッシュミスしていた。
+
+  ## 追補: 登録なしで扱う型 (ADR-059)
+
+  `_default_packer()` は、登録済みの型に該当しない場合に `_encode_builtin(obj)` を呼ぶ。`set` / `frozenset` → `list`、`Enum` → `.value`、dataclass → フィールドの dict（`dataclasses.fields` による浅い変換。`asdict` は入れ子の登録済み型まで dict に潰してしまうため使わない）、pydantic v2 モデル（`model_validate` と `model_dump` を持つ型をダックタイピングで判定）→ `model_dump(mode="json")`。該当しなければ番兵 `_NOT_BUILTIN` を返し、従来どおり `SerializationError` を送出する。型の情報は一切保存しない。

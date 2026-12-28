@@ -6,13 +6,13 @@ header: |
   Thundering Herd 実装
 level: 2.23
 links:
-- SPEC023: cDrUOl0zdzfvUk1SVM-rHAWFDqCKU3ySr6YxYxizguo=
+- SPEC023: 7WGYrCKvOMhz95Sutg_olawOj6_bEKqkdo6YMmlsYzU=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/cache.py
   type: file
-reviewed: RrDDUFEYyw4tUqw2YduwyVLLV8GFSfxSydwrRWQeY70=
+reviewed: Ou5uAhuf_8xWjD1omMpk56W97CNaNfmI0yj38JZe1W4=
 text: |
   ## 実装概要
 
@@ -52,3 +52,9 @@ text: |
     `Event` が set された際に安全に結果を取得できるようにしている
   - `_notify_future()` は `call_soon_threadsafe` を使い、非同期Futureに対して
     別スレッドから安全に結果（または例外）をセットする
+
+  ## 追補: 実行者の中断を待機者と共有しない
+
+  - 実行ブロックの `except BaseException` では、`isinstance(e, Exception)` の場合に限り `result_box` へ `(False, e)` を格納する。`CancelledError` / `KeyboardInterrupt` などは格納せずに再送出する。
+  - `notify_and_cleanup_inflight()` は、`result_box` が空のまま実行者が終了した場合、非同期の待機者の Future を番兵 `(True, _HERD_RETRY)` で起床させる。`wait_herd_async()` はこれを受け取ると、リトライ回数を消費せずにループを続け、新しい実行者の選出からやり直す。
+  - 同期の待機者は、`Event` の起床後に `result_box` が空であれば、従来どおりループを続けて再試行する。

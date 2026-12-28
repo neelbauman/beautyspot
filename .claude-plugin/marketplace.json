@@ -1,0 +1,14 @@
+{
+  "name": "beautyspot",
+  "description": "Agent skill for the beautyspot Python library.",
+  "owner": {
+    "name": "Neel Bauman"
+  },
+  "plugins": [
+    {
+      "name": "beautyspot",
+      "source": "./",
+      "description": "Teaches coding agents to use the beautyspot library: persistent caching and rate limiting for LLM and external API calls."
+    }
+  ]
+}

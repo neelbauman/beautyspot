@@ -133,7 +133,7 @@ class LifecyclePolicy:
     def __init__(
         self,
         rules: List[Rule],
-        default_retention: Union[str, timedelta, int, float, None] = "30d",
+        default_retention: Union[str, timedelta, int, float, None] = None,
     ):
         if isinstance(default_retention, _ForeverSentinel):
             raise ValidationError(
@@ -172,5 +172,9 @@ class LifecyclePolicy:
 
     @classmethod
     def default(cls) -> "LifecyclePolicy":
-        """Default policy: 30-day retention."""
-        return cls(rules=[], default_retention="30d")
+        """既定のポリシー: 無期限に保持する (ADR-059)。
+
+        期限は ``@spot.mark(retention=...)`` またはルールで明示した場合にのみ付く。
+        課金済みの結果が、利用者の知らないうちに再実行されるのを防ぐため。
+        """
+        return cls(rules=[], default_retention=None)

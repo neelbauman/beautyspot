@@ -6,13 +6,13 @@ header: |
   S3Storage 実装
 level: '2.10'
 links:
-- SPEC010: qKU71DbnW8wbfPnwNjLESWCRSLjdlaWJZh1eYmbZ-ug=
+- SPEC010: IcSTrxAI5w8E5jjT7E3Ewndeds64u8zcJG3hgdQY8u0=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/storage.py
   type: file
-reviewed: DmU7iN5XvtcBTaDDOzBh46taChN4QD3OZ4Yfus-oFBU=
+reviewed: oD5g_rwn3n3lqadTuro9AUDUhp6Ywz217ELskKkoVs4=
 text: |
   ## 実装概要
 
@@ -39,5 +39,5 @@ text: |
   - `save()` は `upload_fileobj()` を使用し、5GB 超のデータにも
     マルチパートアップロードで対応する
   - ロケーションは完全な S3 URI（`s3://bucket/prefix/key.bin`）を返す
-  - `list_keys()` は paginator で全キーを列挙し、prefix を除いた相対キーを返す
+  - `list_keys()` は paginator に `Prefix=f"{prefix}/"` を渡して列挙し、直下にあり `.bin` で終わるオブジェクトだけを `s3://bucket/key` 形式で返す。以前は末尾スラッシュ無しの前方一致で列挙した全オブジェクトを返しており、GC が別プレフィックス（`exp` に対する `exp2/`、`exp-prod/`）や無関係なファイルを孤立 blob と誤認して削除する可能性があった
   - `get_mtime()` は `head_object` で `LastModified` を取得（GC の grace period 判定用）

@@ -6,13 +6,13 @@ header: |
   ファクトリ関数実装
 level: 2.22
 links:
-- SPEC022: uTTSZDLc3XfPf_yuIMvsokNwcX6rHAvtFaUBk4Gdztk=
+- SPEC022: AAow7kHxEPEVzeWRExidC6Is1CKby8nFjMpcJYPr_Yo=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/__init__.py
   type: file
-reviewed: w387DSM6ORahwPnwfNPbQ7dO_OAFFrzHBH9FIeNoWSk=
+reviewed: OH8P6OfsrrZQiJHkmaEDhexxB_s58imJ3p8ONamGtDc=
 text: |
   ## 実装概要
 
@@ -39,7 +39,18 @@ text: |
 
   ## 実装メモ
 
-  - Storage Policy は `save_blob` フラグや引数によって `WarningOnlyPolicy`,
-    `AlwaysBlobPolicy` 等に解決される
+  - Storage Policy は `save_blob` によって解決される: `None` → `ThresholdStoragePolicy(threshold=blob_threshold)`、`True` → `AlwaysBlobPolicy`、`False` → `WarningOnlyPolicy` (ADR-059)
   - `__all__` に各種プロトコルやデフォルト実装、例外クラスをエクスポートし、
     ライブラリとしての公開API境界を明確に定義している
+
+  ## 追補: `strict_keys`・旧名の受け入れ・`cache=` の扱い
+
+  - `strict_keys` を `core.Spot` に渡す。
+  - `default_wait` は `_resolve_renamed()` により `save_sync` に読み替える（`DeprecationWarning`）。
+  - `cache=` が渡された場合は、既定の DB・ストレージ・シリアライザ・ポリシーを生成せず、`_owns_db=False` とする。それ以外の場合、`_owns_db = (db is None)`。
+  - 注入の有無は `x or default` ではなく `x is None` で判定する。
+  - `KeyGenerationError` / `CacheBypassWarning` / `AmbiguousFunctionIdentityWarning` を `__all__` に追加した。
+
+  ## 追補: `blob_threshold` (ADR-059)
+
+  `blob_threshold`（既定 1 MiB）を追加した。旧名 `blob_warning_threshold` は `_resolve_renamed()` で読み替える（`DeprecationWarning`）。`save_blob` の型は `Optional[bool]`（既定 `None`）とした。

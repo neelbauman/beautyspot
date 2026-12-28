@@ -6,13 +6,13 @@ header: |
   LocalStorage 実装
 level: 2.9
 links:
-- SPEC009: GEsLrkKnEbxR9Z3uZlN71ndIP-FE5IZveDM-SC3OW2A=
+- SPEC009: y_hi4JOnLQKjo3ycehXN2LokL9V4moEZDWMgBvOlroo=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/storage.py
   type: file
-reviewed: -YJiKLAa3TsdL6jzRz35X3CjlIZC0sPWz46hI43kg-8=
+reviewed: b9Jh9QNWhIdB2iGU2y6FULgRBkSQwq7hMKglkEA4www=
 text: |
   ## 実装概要
 
@@ -36,7 +36,7 @@ text: |
 
   ## 実装メモ
 
-  -   初期化時に `base_dir` を絶対パスに正規化し、ディレクトリと `.gitignore` を自動作成
+  -   初期化時に `base_dir` を絶対パスに正規化し、ディレクトリを自動作成する。`.gitignore` は、ディレクトリを自分で作成した場合にのみ書き込む（既存ディレクトリには書き込まない）
 
   -   `delete()` は冪等。ファイル不在時もエラーを送出しない。パーミッションエラーは警告のみ
 

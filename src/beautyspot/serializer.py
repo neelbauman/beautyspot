@@ -1,5 +1,7 @@
 # src/beautyspot/serializer.py
 
+import dataclasses
+import enum
 import threading
 import msgpack
 from collections import OrderedDict
@@ -33,6 +35,33 @@ class TypeRegistryProtocol(Protocol):
         encoder: Callable[[Any], Any],
         decoder: Callable[[Any], Any],
     ) -> None: ...
+
+
+_NOT_BUILTIN: Any = object()
+
+
+def _encode_builtin(obj: Any) -> Any:
+    """型登録なしで保存できる値を、MessagePack で表現できる素のデータへ変換する。
+
+    変換後のデータに型情報は含めない。どの型へ復元するかは、関数の戻り値
+    アノテーションから決まる (``beautyspot.restore``)。ネストした値は、
+    msgpack がこの関数を再帰的に呼び出して処理する。
+    """
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    if isinstance(obj, enum.Enum):
+        return obj.value
+    obj_type = type(obj)
+    if dataclasses.is_dataclass(obj_type):
+        return {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
+    # pydantic v2 のモデル。pydantic を import せずに判定する。
+    if callable(getattr(obj_type, "model_validate", None)) and callable(
+        getattr(obj_type, "model_dump", None)
+    ):
+        # JSON 互換の形にする (datetime -> str など)。LLM SDK の応答はもともと
+        # JSON 由来であり、model_validate でそのまま読み戻せる。
+        return obj.model_dump(mode="json")
+    return _NOT_BUILTIN
 
 
 class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
@@ -190,6 +219,11 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
                     f"      returned type: {type(intermediate).__name__}"
                 ) from e
 
+        # 登録が無い場合は、設定なしで扱える型かを確認する (ADR-059)。
+        builtin = _encode_builtin(obj)
+        if builtin is not _NOT_BUILTIN:
+            return builtin
+
         try:
             obj_repr = str(obj)[:200]
         except Exception:
@@ -197,7 +231,8 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
         raise SerializationError(
             f"Object of type '{obj_type.__name__}' is not serializable.\n"
             f"Value: {obj_repr}...\n"
-            "Hint: Use `spot.register(...)` to handle this custom type."
+            "Hint: dataclasses, pydantic models, enums and sets are supported out of "
+            "the box. For other types, use `spot.register(...)`."
         )
 
     def _ext_hook(self, code: int, data: bytes) -> Any:
@@ -206,7 +241,9 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
 
         if decoder is not None:
             try:
-                intermediate = msgpack.unpackb(data, ext_hook=self._ext_hook, raw=False)
+                intermediate = msgpack.unpackb(
+                    data, ext_hook=self._ext_hook, raw=False, strict_map_key=False
+                )
                 return decoder(intermediate)
             except SerializationError:
                 # Bug Fix (Bug7): 再帰的な _ext_hook から来た SerializationError を
@@ -235,8 +272,13 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
             raise SerializationError("Failed to serialize object tree.") from e
 
     def loads(self, data: bytes) -> Any:
+        # strict_map_key=False: int などをキーに持つ dict を復元できるようにする。
+        # 既定 (True) のままだと、そのような戻り値は「保存は成功するが読み出しで
+        # 必ず失敗する」ため、永久にキャッシュミスになる (ADR-057)。
         try:
-            return msgpack.unpackb(data, ext_hook=self._ext_hook, raw=False)
+            return msgpack.unpackb(
+                data, ext_hook=self._ext_hook, raw=False, strict_map_key=False
+            )
         except Exception as e:
             if isinstance(e, SerializationError):
                 raise e

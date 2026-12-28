@@ -6,13 +6,15 @@ header: |
   mark デコレータ実装
 level: 2.1
 links:
-- SPEC001: yPWGGvie-2mLLoysZ3MeQwAQ0Of9c09BHhlN5sKmJUo=
+- SPEC001: MOcya38I6pvE0Js9eAhj4UvNwuSCtKVY_3SE2KNXXIk=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/core.py
   type: file
-reviewed: K7BNEKBbw2F2uS0fzfgMEPMyiTJE_ldKynXWCg8aBII=
+- path: src/beautyspot/restore.py
+  type: file
+reviewed: 2ETPYDcDmqVAIecwIyEwvnDjMAULrN9eDmmdZ2WcQFg=
 text: |
   ## 実装概要
 
@@ -36,11 +38,12 @@ text: |
   ランタイムオーバーヘッドがゼロになる利点がある。ただしデコレーション後に
   関数の性質が動的に変わるケースには対応できない（実用上問題なし）。
 
-  ### ジェネレータ関数の拒否
+  ### ジェネレータ関数はストリームとして扱う (ADR-060)
 
-  `inspect.isgeneratorfunction()` と `inspect.isasyncgenfunction()` の
-  両方をチェックし、`ConfigurationError` を送出する。
-  ジェネレータの戻り値はイテレータであり、キャッシュの意味論と矛盾するため。
+  `inspect.isgeneratorfunction()` / `inspect.isasyncgenfunction()` が真の関数は、
+  ジェネレータラッパー（`gen_wrapper` / `agen_wrapper`）で包み、
+  `_execute_stream_sync()` / `_execute_stream_async()` に委譲する。
+  以前は `ConfigurationError` で拒否していた。
 
   ## 実装メモ
 
@@ -51,3 +54,17 @@ text: |
   ## TODO / 技術的負債
 
   - デコレータの多重適用（`@mark` を2回付ける）時の検出・警告が未実装
+
+  ## 追補: オプション検証・関数の識別・キー生成失敗時の迂回
+
+  - `mark()` のオプションは明示的なキーワード専用引数として定義する。以前は `**kwargs` で受けており、綴りを誤ったオプションが黙って無視されていた。未知の引数は `TypeError` とする。旧名 `wait` は `_UNSET` 番兵で検出し、`DeprecationWarning` を出して `save_sync` に読み替える。
+  - `_get_func_identifier()` は、`__name__ == "<lambda>"` の関数に限り `_lambda_digest(code)` を `#` 区切りで付加する。要約は `co_code`・定数・名前・入れ子のコードオブジェクトから再帰的に計算し（`_code_fingerprint`）、`WeakKeyDictionary` でコードオブジェクトごとにキャッシュする。行番号やファイル名は含めないため、lambda の位置を移動しても識別子は変わらない (ADR-056)。
+  - `_check_closure_ambiguity()` は `(コードオブジェクト, version)` ごとに、捕捉したプリミティブ値のスナップショットを保持し、異なる値での再 `mark` を `AmbiguousFunctionIdentityWarning` で知らせる。
+  - `_execute_sync` / `_execute_async` は `_prepare_execution` の `KeyGenerationError` を捕捉し、`_on_unkeyable()` に委ねる。`strict_keys` なら再送出、そうでなければ `CacheBypassWarning` + WARNING ログを出し、元の関数を直接呼び出して結果を返す (ADR-055)。
+
+  ## 追補: 既定のキー関数・戻り値の復元・ストリーム (ADR-059 / ADR-060)
+
+  - `_resolve_key_fn()` は、`keygen` が無い場合に `KeyGenPolicy({}).bind(func)` を返す（シグネチャへの束縛）。`inspect.signature` が失敗する関数では `None` を返し、`KeyGen._default(args, kwargs)` にフォールバックする。
+  - `decorator()` は関数ごとに `Restorer(func, elements=<ジェネレータ関数か>)` を 1 つ作り、ラッパーに渡す。アノテーションの解決は最初の呼び出しまで遅延する（前方参照に対応するため）。
+  - ジェネレータラッパーは `yield from` / `async for` で実行エンジンに委譲するため、ラップ後もジェネレータ関数として判定される。非同期版は `contextlib.aclosing` で内側のジェネレータを確実に閉じる。
+  - `consume()` もジェネレータ関数・非同期ジェネレータ関数を専用のラッパーで包む。通常のラッパーで包むと `isgeneratorfunction` が偽になり、外側の `mark` がストリームとして扱えないため。戻り値の型は `Callable[[Callable[P, R]], Callable[P, R]]` とし、型推論を保つ。

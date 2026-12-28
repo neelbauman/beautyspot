@@ -1,21 +1,50 @@
 # src/beautyspot/cachekey.py
 
+import datetime as _dt
+import decimal
+import fractions
+import functools
 import hashlib
 import logging
 import os
+import re
+import types
+import uuid
 import msgpack
 import inspect
 from collections import deque, OrderedDict, defaultdict
 from enum import Enum, auto
 from functools import singledispatch
+from pathlib import PurePath
 from typing import Any, Union, Callable, Dict, ParamSpec
 
+from beautyspot.exceptions import ArgumentBindingError, KeyGenerationError
+
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.NullHandler())
 
 ReadableBuffer = Union[bytes, bytearray, memoryview]
 
 P = ParamSpec("P")
+
+# msgpack が整数として表現できる範囲 (int64 の下限 〜 uint64 の上限)
+_MSGPACK_INT_MIN = -(2**63)
+_MSGPACK_INT_MAX = 2**64 - 1
+
+# Py_TPFLAGS_IMMUTABLETYPE: C で実装された型 (静的型および標準ライブラリの
+# ヒープ型) に立つフラグ。``class`` 文で定義した Python のクラスには立たない。
+_TPFLAGS_IMMUTABLETYPE = 1 << 8
+
+
+def _unkeyable(obj: Any, reason: str) -> KeyGenerationError:
+    """同一性を判定できない値に対する ``KeyGenerationError`` を組み立てる。"""
+    obj_type = type(obj)
+    return KeyGenerationError(
+        f"Cannot derive a stable cache key from a value of type "
+        f"'{obj_type.__module__}.{obj_type.__qualname__}': {reason} "
+        "Exclude the argument with `keygen=KeyGen.ignore(...)`, pass a custom "
+        "`keygen=` function, or register a canonicalizer via "
+        "`beautyspot.cachekey.canonicalize.register(<type>)`."
+    )
 
 
 def _safe_sort_key(obj: Any):
@@ -36,7 +65,29 @@ def _safe_sort_key(obj: Any):
 
 def _canonicalize_ndarray(obj: Any) -> tuple:
     """Numpy-like array → tagged tuple with raw bytes (efficient & exact)."""
+    if getattr(obj.dtype, "hasobject", False):
+        # object 配列の tobytes() は要素へのポインタ列であり、内容を表さない。
+        raise _unkeyable(
+            obj,
+            "arrays of dtype=object expose pointers rather than contents.",
+        )
     return ("__numpy__", obj.shape, str(obj.dtype), obj.tobytes())
+
+
+def _has_hidden_state(obj_type: type) -> bool:
+    """型の MRO に C 実装のクラス (``object`` を除く) が含まれるかを判定する。
+
+    C 実装の型はインスタンスの状態を ``__dict__`` / ``__slots__`` の外側
+    (C 構造体の中) に持てるため、属性を走査しても同一性を判定できない。
+    例: ``io.BytesIO``、``functools.partial``、``torch.Tensor``、
+    pandas の ``BlockManager``。
+    """
+    for klass in obj_type.__mro__:
+        if klass is object:
+            continue
+        if klass.__flags__ & _TPFLAGS_IMMUTABLETYPE:
+            return True
+    return False
 
 
 def _canonicalize_instance(obj: Any) -> Any:
@@ -44,8 +95,20 @@ def _canonicalize_instance(obj: Any) -> Any:
 
     型名 (module + qualname) を含めることで、同じ属性構造を持つ
     異なる型のインスタンス同士のキャッシュ衝突を防ぐ。
+
+    Raises:
+        KeyGenerationError: 型の MRO に C 実装のクラスが含まれ、属性の走査では
+            状態を捉えきれない場合。以前はこの場合も ``__dict__`` だけを見て
+            キーを作っていたため、内容の異なるオブジェクトが同じキーになり、
+            誤ったキャッシュヒットを起こしていた (ADR-055)。
     """
     obj_type = type(obj)
+    if _has_hidden_state(obj_type):
+        raise _unkeyable(
+            obj,
+            "its state lives outside __dict__/__slots__ (C-implemented type), "
+            "so two different objects could not be told apart.",
+        )
     type_tag = ("__instance__", obj_type.__module__, obj_type.__qualname__)
 
     attrs = {}
@@ -65,9 +128,10 @@ def _canonicalize_instance(obj: Any) -> Any:
                 cls_slots = []
         all_slots.extend(cls_slots)
 
-    # __slots__ の値を収集（__dict__ スロット自体は既に上で処理済み）
+    # __slots__ の値を収集（__dict__ スロット自体は既に上で処理済み。
+    # __weakref__ は同一性と無関係で、弱参照の有無によって値が変わるため除外する）
     for s in all_slots:
-        if s == "__dict__":
+        if s in ("__dict__", "__weakref__"):
             continue
         if hasattr(obj, s):
             attrs[s] = getattr(obj, s)
@@ -100,8 +164,15 @@ def canonicalize(obj: Any) -> Any:
     Dispatch order for unregistered types:
     1. Primitives        → return as-is
     2. Numpy-like arrays → tagged tuple via duck typing
-    3. Object instances  → via __dict__ / __slots__
-    4. Fallback          → str()
+    3. pandas objects    → content hash (lazy; only when pandas is in use)
+    4. Object instances  → via __dict__ / __slots__ (pure-Python classes only)
+    5. Otherwise         → ``KeyGenerationError`` (fail closed)
+
+    同一性を確実に判定できない値を ``str()`` 等で代用することはしない。
+    誤ったキャッシュヒットよりも、キャッシュしないことを選ぶ (ADR-055)。
+
+    独自の型に対応させるには ``canonicalize.register(MyType)`` で
+    正規化関数を登録する。
     """
     if obj is None:
         return obj
@@ -109,24 +180,63 @@ def canonicalize(obj: Any) -> Any:
     # これにより f(True) と f(1) が異なるキャッシュキーを生成する。
     if isinstance(obj, bool):
         return ("__bool__", obj)
-    if isinstance(obj, (int, float, str, bytes)):
+    if isinstance(obj, int):
+        # msgpack は 64bit を超える整数を表現できない。
+        if _MSGPACK_INT_MIN <= obj <= _MSGPACK_INT_MAX:
+            return obj
+        return ("__bigint__", str(int(obj)))
+    if isinstance(obj, (float, str, bytes)):
         return obj
 
     if _is_ndarray_like(obj):
         try:
             return _canonicalize_ndarray(obj)
-        except Exception:
-            pass
+        except Exception as e:
+            raise _unkeyable(obj, f"failed to read its raw bytes ({e}).") from e
+
+    pandas_form = _canonicalize_pandas(obj)
+    if pandas_form is not None:
+        return pandas_form
 
     if hasattr(obj, "__dict__") or hasattr(obj, "__slots__"):
         return _canonicalize_instance(obj)
 
-    logger.warning(
-        f"Using str() fallback for unhandled type {type(obj)}. "
-        "This may cause unstable cache keys across processes. "
-        "Consider explicit type registration."
-    )
-    return str(obj)
+    raise _unkeyable(obj, "the type is not supported and exposes no attributes.")
+
+
+def _canonicalize_pandas(obj: Any) -> Any:
+    """pandas の DataFrame / Series / Index を内容ハッシュで正規化する。
+
+    pandas を import していないプロセスに import コストを払わせないため、
+    型のモジュール名で判定してから遅延 import する。該当しなければ ``None``。
+    """
+    obj_type = type(obj)
+    if not (obj_type.__module__ or "").startswith("pandas."):
+        return None
+    try:
+        import pandas as pd
+    except ImportError:  # pragma: no cover - 型が pandas 由来なら import できるはず
+        return None
+
+    if not isinstance(obj, (pd.DataFrame, pd.Series, pd.Index)):
+        return None
+
+    try:
+        hasher: Any = getattr(pd, "util").hash_pandas_object
+        row_hashes = hasher(obj, index=True).to_numpy().tobytes()
+    except TypeError as e:
+        # object 列にリストなどハッシュ不能な値が入っている場合
+        raise _unkeyable(obj, f"it contains unhashable cells ({e}).") from e
+
+    if isinstance(obj, pd.DataFrame):
+        return (
+            "__pandas_dataframe__",
+            [canonicalize(c) for c in obj.columns.tolist()],
+            [str(t) for t in obj.dtypes.tolist()],
+            row_hashes,
+        )
+    kind = "__pandas_series__" if isinstance(obj, pd.Series) else "__pandas_index__"
+    return (kind, canonicalize(obj.name), str(obj.dtype), row_hashes)
 
 
 @canonicalize.register(dict)
@@ -252,14 +362,30 @@ def _canonicalize_type(obj: type) -> Any:
             pass
 
     # Generic class (structure-based)
-    class_attrs = {}
+    # クラスの同一性は module + qualname が基本。加えて、単純なデータ属性と
+    # アノテーションを含めることで定義の変更を検知する。メソッドやプロパティ等の
+    # ディスクリプタはデータではないので対象外とし、正規化できない属性は
+    # 読み飛ばす (クラスの同一性そのものは名前で担保されている)。
+    class_attrs: dict[str, Any] = {}
+    annotations: dict[str, Any] = {}
     try:
         for k, v in obj.__dict__.items():
-            if k.startswith("__") and k != "__annotations__":
+            if k == "__annotations__" and isinstance(v, dict):
+                for name, ann in v.items():
+                    annotations[str(name)] = (
+                        f"{ann.__module__}.{ann.__qualname__}"
+                        if isinstance(ann, type)
+                        else repr(ann)
+                    )
                 continue
-            if callable(v):
+            if k.startswith("__"):
                 continue
-            class_attrs[k] = v
+            if callable(v) or hasattr(type(v), "__get__"):
+                continue
+            try:
+                class_attrs[k] = canonicalize(v)
+            except (KeyGenerationError, RecursionError):
+                continue
     except AttributeError:
         pass
 
@@ -267,7 +393,147 @@ def _canonicalize_type(obj: type) -> Any:
         "__class__",
         obj.__module__,
         obj.__qualname__,
-        canonicalize(class_attrs),
+        [[k, class_attrs[k]] for k in sorted(class_attrs)],
+        [[k, annotations[k]] for k in sorted(annotations)],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Standard-library value types
+#
+# これらは ``__dict__`` を持たない、または内部スロットが遅延的に埋まる
+# (pathlib.Path) ため、属性の走査では安定したキーにならない。
+# 値としての意味を表す形式を明示的に定義する。
+# ---------------------------------------------------------------------------
+
+
+@canonicalize.register(bytearray)
+@canonicalize.register(memoryview)
+def _canonicalize_bytes_like(obj: Any) -> tuple:
+    return ("__bytes_like__", type(obj).__name__, bytes(obj))
+
+
+@canonicalize.register(complex)
+def _canonicalize_complex(obj: complex) -> tuple:
+    return ("__complex__", obj.real, obj.imag)
+
+
+@canonicalize.register(PurePath)
+def _canonicalize_path(obj: PurePath) -> tuple:
+    """Path → パス文字列。
+
+    ``pathlib.Path`` は ``str()`` や ``hash()`` の結果を内部スロットにキャッシュ
+    するため、属性を走査すると「使う前」と「使った後」でキーが変わってしまう。
+    """
+    return ("__path__", obj.as_posix())
+
+
+@canonicalize.register(_dt.datetime)
+def _canonicalize_datetime(obj: _dt.datetime) -> tuple:
+    return ("__datetime__", obj.isoformat())
+
+
+@canonicalize.register(_dt.date)
+def _canonicalize_date(obj: _dt.date) -> tuple:
+    return ("__date__", obj.isoformat())
+
+
+@canonicalize.register(_dt.time)
+def _canonicalize_time(obj: _dt.time) -> tuple:
+    return ("__time__", obj.isoformat())
+
+
+@canonicalize.register(_dt.timedelta)
+def _canonicalize_timedelta(obj: _dt.timedelta) -> tuple:
+    return ("__timedelta__", obj.days, obj.seconds, obj.microseconds)
+
+
+@canonicalize.register(decimal.Decimal)
+def _canonicalize_decimal(obj: decimal.Decimal) -> tuple:
+    return ("__decimal__", str(obj))
+
+
+@canonicalize.register(fractions.Fraction)
+def _canonicalize_fraction(obj: fractions.Fraction) -> tuple:
+    return (
+        "__fraction__",
+        canonicalize(obj.numerator),
+        canonicalize(obj.denominator),
+    )
+
+
+@canonicalize.register(uuid.UUID)
+def _canonicalize_uuid(obj: uuid.UUID) -> tuple:
+    return ("__uuid__", str(obj))
+
+
+@canonicalize.register(range)
+def _canonicalize_range(obj: range) -> tuple:
+    return (
+        "__range__",
+        canonicalize(obj.start),
+        canonicalize(obj.stop),
+        canonicalize(obj.step),
+    )
+
+
+@canonicalize.register(re.Pattern)
+def _canonicalize_pattern(obj: re.Pattern) -> tuple:
+    return ("__regex__", canonicalize(obj.pattern), obj.flags)
+
+
+@canonicalize.register(types.SimpleNamespace)
+def _canonicalize_namespace(obj: types.SimpleNamespace) -> tuple:
+    return ("__namespace__", _canonicalize_dict(vars(obj)))
+
+
+@canonicalize.register(types.MappingProxyType)
+def _canonicalize_mappingproxy(obj: types.MappingProxyType) -> tuple:
+    return ("__mappingproxy__", _canonicalize_dict(dict(obj)))
+
+
+# ---------------------------------------------------------------------------
+# Callables
+#
+# 関数オブジェクトは ``__dict__`` が空なので、属性の走査では「すべての関数が
+# 同じキー」になる。モジュールレベルで定義された関数は module + qualname で
+# 識別できるが、lambda とローカル関数には安定した名前がない。
+# ---------------------------------------------------------------------------
+
+
+@canonicalize.register(types.FunctionType)
+def _canonicalize_function(obj: types.FunctionType) -> tuple:
+    qualname = obj.__qualname__
+    if "<lambda>" in qualname or "<locals>" in qualname:
+        raise _unkeyable(
+            obj,
+            f"'{qualname}' is a lambda or a locally defined function and has no "
+            "stable identity; pass a module-level function instead.",
+        )
+    return ("__function__", obj.__module__, qualname)
+
+
+@canonicalize.register(types.BuiltinFunctionType)
+def _canonicalize_builtin(obj: types.BuiltinFunctionType) -> tuple:
+    owner = getattr(obj, "__self__", None)
+    if owner is not None and not isinstance(owner, types.ModuleType):
+        # 束縛済みの組み込みメソッド (例: [].append) は対象オブジェクトに依存する
+        return ("__builtin_method__", canonicalize(owner), obj.__name__)
+    return ("__builtin__", getattr(obj, "__module__", None) or "", obj.__qualname__)
+
+
+@canonicalize.register(types.MethodType)
+def _canonicalize_method(obj: types.MethodType) -> tuple:
+    return ("__method__", canonicalize(obj.__self__), canonicalize(obj.__func__))
+
+
+@canonicalize.register(functools.partial)
+def _canonicalize_partial(obj: functools.partial) -> tuple:
+    return (
+        "__partial__",
+        canonicalize(obj.func),
+        canonicalize(obj.args),
+        canonicalize(obj.keywords),
     )
 
 
@@ -326,7 +592,10 @@ class KeyGenPolicy:
 
         def _bound_keygen(*args: P.args, **kwargs: P.kwargs) -> str:
             # Bind arguments to names, applying defaults
-            bound = sig.bind(*args, **kwargs)
+            try:
+                bound = sig.bind(*args, **kwargs)
+            except TypeError as e:
+                raise ArgumentBindingError(str(e)) from e
             bound.apply_defaults()
 
             items_to_hash = []
@@ -348,12 +617,13 @@ class KeyGenPolicy:
                 else:  # DEFAULT
                     try:
                         items_to_hash.append(canonicalize(val))
-                    except RecursionError:
-                        logger.warning(
-                            f"Circular reference detected in argument '{name}'; "
-                            "falling back to str-based representation for this argument."
-                        )
-                        items_to_hash.append(str(val))
+                    except RecursionError as e:
+                        raise KeyGenerationError(
+                            f"Cannot derive a stable cache key: argument '{name}' "
+                            "contains a circular reference or is nested too deeply."
+                        ) from e
+                    except KeyGenerationError as e:
+                        raise KeyGenerationError(f"Argument '{name}': {e}") from e
 
             # Hash the accumulated list of canonical items
             return KeyGen.hash_items(items_to_hash)
@@ -404,47 +674,42 @@ class KeyGen:
         """
         Generates a stable SHA-256 hash from function arguments using recursive canonicalization.
         This is the default legacy behavior sensitive to args/kwargs structure.
+
+        Raises:
+            KeyGenerationError: 引数から安定したキーを生成できない場合。
+                ``str()`` へのフォールバックは行わない。巨大な配列の省略表示や
+                アドレスを含む表現は、誤ったキャッシュヒットや永久的なミスの
+                原因になるため (ADR-055)。
         """
         try:
             # 1. Normalize structure
             normalized = [canonicalize(args), canonicalize(kwargs)]
+        except RecursionError as e:
+            raise KeyGenerationError(
+                "Cannot derive a stable cache key: the arguments contain a "
+                "circular reference or are nested too deeply."
+            ) from e
 
-            # 2. Serialize to bytes
-            packed = msgpack.packb(normalized)
+        return KeyGen._pack_and_hash(normalized)
 
-            if packed is None:
-                raise ValueError("msgpack.packb returned None")
-
-            # 3. Hash (SHA-256)
-            return hashlib.sha256(packed).hexdigest()
-
-        except RecursionError:
-            logger.warning(
-                "Circular reference detected in arguments; falling back to str-based hash. "
-                "This may cause unexpected cache misses if argument repr is not stable."
-            )
-            return hashlib.sha256(str((args, kwargs)).encode()).hexdigest()
-        except Exception:
-            logger.warning(
-                "Failed to canonicalize or pack arguments; falling back to str-based hash. "
-                "This may cause unexpected cache misses if argument repr is not stable."
-            )
-            return hashlib.sha256(str((args, kwargs)).encode()).hexdigest()
+    @staticmethod
+    def _pack_and_hash(canonical: Any) -> str:
+        """正規化済みの構造を msgpack でバイト列にし、SHA-256 を計算する。"""
+        try:
+            packed = msgpack.packb(canonical)
+        except Exception as e:
+            raise KeyGenerationError(
+                f"Cannot derive a stable cache key: the canonical form of the "
+                f"arguments could not be packed ({type(e).__name__}: {e})."
+            ) from e
+        if packed is None:  # pragma: no cover - msgpack は bytes を返す
+            raise KeyGenerationError("msgpack.packb returned None unexpectedly.")
+        return hashlib.sha256(packed).hexdigest()
 
     @staticmethod
     def hash_items(items: list) -> str:
         """Helper to hash a list of canonicalized items."""
-        try:
-            packed = msgpack.packb(items)
-            if packed is None:
-                raise ValueError("msgpack.packb returned None")
-            return hashlib.sha256(packed).hexdigest()
-        except Exception:
-            logger.warning(
-                "Failed to pack canonicalized items; falling back to str-based hash. "
-                "This may cause unexpected cache misses if argument repr is not stable."
-            )
-            return hashlib.sha256(str(items).encode()).hexdigest()
+        return KeyGen._pack_and_hash(items)
 
     # --- Factory Methods for Policies ---
 
