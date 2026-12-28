@@ -6,7 +6,7 @@ header: |
   CLI テスト
 level: 2.21
 links:
-- SPEC021: rlsQp3-p0d-H_25Or8qnpH6z0OVS5g9fKmjJY47F4Vk=
+- SPEC021: lZKo2OrWXdWOBeNC7Gpixmf4m8Ri8x2cZLaQurCXSUg=
 normative: true
 ref: ''
 references:
@@ -14,11 +14,13 @@ references:
   type: file
 - path: tests/integration/cli/test_skill_cli.py
   type: file
-reviewed: cs60qZq-lH3hYyQq79rnQnb6LMioGj7D8K4KLu3blOY=
+- path: tests/cli_runner.py
+  type: file
+reviewed: HzUQL0M3_uNEZGdDoIM9TwHN788iNtH1XizJ5uL1n-Q=
 text: |
   ## 目的
 
-  CLI はユーザーがキャッシュの状況確認・管理を行う主要インターフェースであり、コマンドの不具合はユーザー体験と運用効率に直接影響する。`CliRunner` によるコマンド実行と出力の正確性を E2E で検証する。
+  CLI はユーザーがキャッシュの状況確認・管理を行う主要インターフェースであり、コマンドの不具合はユーザー体験と運用効率に直接影響する。`beautyspot.cli.main(argv)` をプロセス内で呼び出すヘルパー（`tests/cli_runner.py`）で、コマンド実行と出力の正確性を E2E で検証する。
 
   ## 検証観点
 
@@ -44,3 +46,13 @@ text: |
   - **上書きしない**: 手元で編集したファイルは `--force` 無しでは変更されず、終了コード 1 になること。`--force` で同梱版に戻ること
   - **冪等・非破壊**: 再実行で何も書き込まないこと。配置先にある無関係なファイルが残ること
   - **表示**: `skill show` がフロントマターを除いた 1 つの Markdown を出力し、`--brief` でリファレンスを含めないこと。`skill path` が同梱スキルのディレクトリを指すこと
+
+  ## 追補: 標準ライブラリによる CLI (ADR-061)
+
+  - **出力先**: エラーメッセージが標準エラー出力に出て、標準出力が空であること。正常時は標準エラー出力が空であること
+  - **プレーンテキスト**: 端末でない出力先に、エスケープシーケンスが含まれないこと。表の列が揃うこと。全角文字を含む行でも揃うこと
+  - **日時**: ローカル時刻の秒単位で表示されること
+  - **引数**: 引数なしでヘルプが表示されること。`--version` が使えること。未知のオプションと必須引数の不足が終了コード 2 になること
+  - **確認プロンプト**: 入力が無い（EOF）場合に中止し、何も削除しないこと。`y` で実行されること
+  - **依存なし**: `typer` / `rich` / `click` / `pandas` / `numpy` / `pyarrow` を import できないプロセスで、`list` / `stats` が成功すること
+  - **ダッシュボード**: Streamlit が無い場合、`ui` が `beautyspot[dashboard]` を案内して終了コード 1 になること

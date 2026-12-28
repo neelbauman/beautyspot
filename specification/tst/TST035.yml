@@ -1,0 +1,37 @@
+active: true
+derived: false
+group: ''
+groups:
+- SERIAL
+header: |
+  配列・表データを結果として保存する (beautyspot[data])
+level: 2.33
+links:
+- SPEC012: NK9zpsEijNSKt6OTzOIKBSROnKQpr-HMZtnMI2Kn_xE=
+normative: true
+ref: ''
+references:
+- path: tests/scenarios/test_data_results.py
+  type: file
+reviewed: bN0yJ43QxFIGhcUs1QTebNTERneAYD0KYYQuQwBB6o0=
+test_level: acceptance
+text: |
+  ## 目的
+
+  NumPy 配列や pandas の DataFrame を返す関数を、型登録なしでキャッシュできること (ADR-062)。配列・表データは、変形して保存されても気づきにくい（dtype が変わる、インデックスが落ちる）。忠実に復元されること、忠実に表せない値は保存を拒否することを検証する。
+
+  ## 検証観点
+
+  - **配列**: dtype・形状を保ってキャッシュされ、関数が 1 回だけ実行されること。返された配列が書き込み可能で、書き換えてもキャッシュに影響しないこと
+  - **配列の往復**: Fortran 順、スライス、0 次元、文字列、日時、構造化 dtype、空、複素数の配列が、元の値と一致して復元されること
+  - **永続性**: 別の Spot インスタンス（別プロセスでの再実行に相当）から、同じ配列が読めること
+  - **スカラー**: `np.int64` / `np.bool_` / `np.float32` / `np.float64` が Python の `int` / `bool` / `float` として返ること
+  - **入れ子**: dataclass のフィールドに配列を持つ結果が、戻り値アノテーションどおりに復元されること
+  - **blob への振り分け**: しきい値を超える配列が blob ストレージに保存されること
+  - **ストリーム**: 配列を要素とするジェネレータが再生されること
+  - **DataFrame**: 欠損値、整数の列名、名前付きインデックス、MultiIndex、タイムゾーン付き日時、順序付きカテゴリ、nullable dtype、空のフレームが、元の値と一致して復元されること
+  - **Series**: 名前（`None`、文字列、整数）とインデックスが保たれること
+  - **保存の拒否**: object 型の配列、`MaskedArray`、型の混在した列が `SerializationError` になること
+  - **ライブラリが無い場合**: pyarrow 無しでの DataFrame の保存、numpy 無しでの配列の読み出しが、`beautyspot[data]` を案内する `SerializationError` になること
+  - **拡張コード**: 120 / 127 の登録が `ValueError` になり、119 は登録できること。未定義の予約済みコードを持つデータが `SerializationError` になること。利用者の登録が組み込み形式より優先されること
+  - **クラスの場所を保存しない**: 保存データに `numpy.ndarray` / `DataFrame` / `pandas.core` の文字列が含まれないこと

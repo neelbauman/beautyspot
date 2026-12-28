@@ -6,9 +6,8 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import pytest
-from typer.testing import CliRunner
+from cli_runner import CliRunner
 
-from beautyspot.cli import app
 
 runner = CliRunner()
 
@@ -144,10 +143,10 @@ def beautyspot_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_version():
     """Test version command."""
-    result = runner.invoke(app, ["version"])
+    result = runner.invoke(["version"])
 
     assert result.exit_code == 0
-    assert "beautyspot" in result.stdout
+    assert "beautyspot" in result.output
 
 
 # =============================================================================
@@ -157,11 +156,11 @@ def test_version():
 
 def test_list_databases(beautyspot_dir: Path):
     """Test listing databases when no db argument is provided."""
-    result = runner.invoke(app, ["list"])
+    result = runner.invoke(["list"])
 
     assert result.exit_code == 0
-    assert "test.db" in result.stdout
-    assert "Available Databases" in result.stdout
+    assert "test.db" in result.output
+    assert "Available Databases" in result.output
 
 
 def test_list_databases_no_beautyspot_dir(
@@ -170,44 +169,44 @@ def test_list_databases_no_beautyspot_dir(
     """Test list command when .beautyspot directory doesn't exist."""
     monkeypatch.chdir(tmp_path)
 
-    result = runner.invoke(app, ["list"])
+    result = runner.invoke(["list"])
 
     assert result.exit_code == 0
-    assert "No .beautyspot/ directory found" in result.stdout
+    assert "No .beautyspot/ directory found" in result.output
 
 
 def test_list_tasks(temp_db: Path):
     """Test listing tasks in a database."""
-    result = runner.invoke(app, ["list", str(temp_db)])
+    result = runner.invoke(["list", str(temp_db)])
 
     assert result.exit_code == 0
-    assert "my_function" in result.stdout
-    assert "other_function" in result.stdout
+    assert "my_function" in result.output
+    assert "other_function" in result.output
 
 
 def test_list_tasks_with_filter(temp_db: Path):
     """Test listing tasks with function filter."""
-    result = runner.invoke(app, ["list", str(temp_db), "--func", "my_function"])
+    result = runner.invoke(["list", str(temp_db), "--func", "my_function"])
 
     assert result.exit_code == 0
-    assert "my_function" in result.stdout
-    assert "other_function" not in result.stdout
+    assert "my_function" in result.output
+    assert "other_function" not in result.output
 
 
 def test_list_tasks_with_limit(temp_db: Path):
     """Test listing tasks with limit."""
-    result = runner.invoke(app, ["list", str(temp_db), "--limit", "1"])
+    result = runner.invoke(["list", str(temp_db), "--limit", "1"])
 
     assert result.exit_code == 0
-    assert "1 records" in result.stdout
+    assert "1 records" in result.output
 
 
 def test_list_db_not_found():
     """Test list command with non-existent database."""
-    result = runner.invoke(app, ["list", "/nonexistent/path.db"])
+    result = runner.invoke(["list", "/nonexistent/path.db"])
 
     assert result.exit_code == 1
-    assert "Database not found" in result.stdout
+    assert "Database not found" in result.output
 
 
 # =============================================================================
@@ -217,19 +216,19 @@ def test_list_db_not_found():
 
 def test_show_task(temp_db: Path):
     """Test showing task details."""
-    result = runner.invoke(app, ["show", str(temp_db), "key1"])
+    result = runner.invoke(["show", str(temp_db), "key1"])
 
     assert result.exit_code == 0
-    assert "key1" in result.stdout
-    assert "Task Details" in result.stdout
+    assert "key1" in result.output
+    assert "Task Details" in result.output
 
 
 def test_show_task_not_found(temp_db: Path):
     """Test show command with non-existent cache key."""
-    result = runner.invoke(app, ["show", str(temp_db), "nonexistent_key"])
+    result = runner.invoke(["show", str(temp_db), "nonexistent_key"])
 
     assert result.exit_code == 1
-    assert "Cache key not found" in result.stdout
+    assert "Cache key not found" in result.output
 
 
 # =============================================================================
@@ -239,11 +238,11 @@ def test_show_task_not_found(temp_db: Path):
 
 def test_stats(temp_db: Path):
     """Test stats command."""
-    result = runner.invoke(app, ["stats", str(temp_db)])
+    result = runner.invoke(["stats", str(temp_db)])
 
     assert result.exit_code == 0
-    assert "Overview" in result.stdout
-    assert "Total Tasks" in result.stdout
+    assert "Overview" in result.output
+    assert "Total Tasks" in result.output
 
 
 def test_stats_empty_db(tmp_path: Path):
@@ -266,10 +265,10 @@ def test_stats_empty_db(tmp_path: Path):
     """)
     conn.close()
 
-    result = runner.invoke(app, ["stats", str(db_path)])
+    result = runner.invoke(["stats", str(db_path)])
 
     assert result.exit_code == 0
-    assert "No tasks recorded" in result.stdout
+    assert "No tasks recorded" in result.output
 
 
 # =============================================================================
@@ -279,10 +278,10 @@ def test_stats_empty_db(tmp_path: Path):
 
 def test_clear_all_with_force(temp_db: Path):
     """Test clearing all tasks with --force flag."""
-    result = runner.invoke(app, ["clear", str(temp_db), "--force"])
+    result = runner.invoke(["clear", str(temp_db), "--force"])
 
     assert result.exit_code == 0
-    assert "Deleted" in result.stdout
+    assert "Deleted" in result.output
 
     # Verify database is empty
     conn = sqlite3.connect(temp_db)
@@ -293,12 +292,11 @@ def test_clear_all_with_force(temp_db: Path):
 
 def test_clear_specific_function(temp_db: Path):
     """Test clearing tasks for a specific function."""
-    result = runner.invoke(
-        app, ["clear", str(temp_db), "--func", "my_function", "--force"]
+    result = runner.invoke(["clear", str(temp_db), "--func", "my_function", "--force"]
     )
 
     assert result.exit_code == 0
-    assert "Deleted" in result.stdout
+    assert "Deleted" in result.output
 
     # Verify only specified function was deleted
     conn = sqlite3.connect(temp_db)
@@ -312,10 +310,10 @@ def test_clear_specific_function(temp_db: Path):
 
 def test_clear_aborted(temp_db: Path):
     """Test clear command when user aborts."""
-    result = runner.invoke(app, ["clear", str(temp_db)], input="n\n")
+    result = runner.invoke(["clear", str(temp_db)], input="n\n")
 
     assert result.exit_code == 0
-    assert "Aborted" in result.stdout
+    assert "Aborted" in result.output
 
 
 # =============================================================================
@@ -327,13 +325,12 @@ def test_clean_dry_run(temp_db_with_blobs: tuple[Path, Path]):
     """Test clean command with --dry-run flag."""
     db_path, blob_dir = temp_db_with_blobs
 
-    result = runner.invoke(
-        app, ["clean", str(db_path), "--blob-dir", str(blob_dir), "--dry-run"]
+    result = runner.invoke(["clean", str(db_path), "--blob-dir", str(blob_dir), "--dry-run"]
     )
 
     assert result.exit_code == 0
-    assert "Dry run" in result.stdout
-    assert "orphaned.bin" in result.stdout
+    assert "Dry run" in result.output
+    assert "orphaned.bin" in result.output
 
     # Verify file was not deleted
     assert (blob_dir / "orphaned.bin").exists()
@@ -343,12 +340,11 @@ def test_clean_force(temp_db_with_blobs: tuple[Path, Path]):
     """Test clean command with --force flag."""
     db_path, blob_dir = temp_db_with_blobs
 
-    result = runner.invoke(
-        app, ["clean", str(db_path), "--blob-dir", str(blob_dir), "--force"]
+    result = runner.invoke(["clean", str(db_path), "--blob-dir", str(blob_dir), "--force"]
     )
 
     assert result.exit_code == 0
-    assert "Deleted" in result.stdout
+    assert "Deleted" in result.output
 
     # Verify orphaned file was deleted
     assert not (blob_dir / "orphaned.bin").exists()
@@ -361,10 +357,10 @@ def test_clean_no_orphans(temp_db: Path, tmp_path: Path):
     blob_dir = tmp_path / "blobs"
     blob_dir.mkdir()
 
-    result = runner.invoke(app, ["clean", str(temp_db), "--blob-dir", str(blob_dir)])
+    result = runner.invoke(["clean", str(temp_db), "--blob-dir", str(blob_dir)])
 
     assert result.exit_code == 0
-    assert "No orphaned files found" in result.stdout
+    assert "No orphaned files found" in result.output
 
 
 # =============================================================================
@@ -374,22 +370,21 @@ def test_clean_no_orphans(temp_db: Path, tmp_path: Path):
 
 def test_prune_dry_run(temp_db: Path):
     """Test prune command with --dry-run flag."""
-    result = runner.invoke(app, ["prune", str(temp_db), "--days", "30", "--dry-run"])
+    result = runner.invoke(["prune", str(temp_db), "--days", "30", "--dry-run"])
 
     assert result.exit_code == 0
-    assert "Dry run" in result.stdout
+    assert "Dry run" in result.output
     # The 60-day old task should be listed
-    assert "other_function" in result.stdout
+    assert "other_function" in result.output
 
 
 def test_prune_force(temp_db: Path):
     """Test prune command with --force flag."""
-    result = runner.invoke(
-        app, ["prune", str(temp_db), "--days", "30", "--force", "--no-clean-blobs"]
+    result = runner.invoke(["prune", str(temp_db), "--days", "30", "--force", "--no-clean-blobs"]
     )
 
     assert result.exit_code == 0
-    assert "Deleted" in result.stdout
+    assert "Deleted" in result.output
 
     # Verify old task was deleted
     conn = sqlite3.connect(temp_db)
@@ -403,9 +398,7 @@ def test_prune_force(temp_db: Path):
 
 def test_prune_specific_function(temp_db: Path):
     """Test prune command for a specific function."""
-    result = runner.invoke(
-        app,
-        [
+    result = runner.invoke([
             "prune",
             str(temp_db),
             "--days",
@@ -418,14 +411,12 @@ def test_prune_specific_function(temp_db: Path):
     )
 
     assert result.exit_code == 0
-    assert "Deleted" in result.stdout
+    assert "Deleted" in result.output
 
 
 def test_prune_no_old_tasks(temp_db: Path):
     """Test prune command when there are no old tasks."""
-    result = runner.invoke(
-        app,
-        [
+    result = runner.invoke([
             "prune",
             str(temp_db),
             "--days",
@@ -434,15 +425,15 @@ def test_prune_no_old_tasks(temp_db: Path):
     )
 
     assert result.exit_code == 0
-    assert "No tasks older than" in result.stdout
+    assert "No tasks older than" in result.output
 
 
 def test_prune_invalid_days(temp_db: Path):
     """Test prune command with invalid days value."""
-    result = runner.invoke(app, ["prune", str(temp_db), "--days", "0"])
+    result = runner.invoke(["prune", str(temp_db), "--days", "0"])
 
     assert result.exit_code == 1
-    assert "--days must be at least 1" in result.stdout
+    assert "--days must be at least 1" in result.output
 
 
 # =============================================================================
@@ -452,10 +443,10 @@ def test_prune_invalid_days(temp_db: Path):
 
 def test_ui_db_not_found():
     """Test ui command with non-existent database."""
-    result = runner.invoke(app, ["ui", "/nonexistent/path.db"])
+    result = runner.invoke(["ui", "/nonexistent/path.db"])
 
     assert result.exit_code == 1
-    assert "Database not found" in result.stdout
+    assert "Database not found" in result.output
 
 
 @patch("beautyspot.cli.subprocess.run")
@@ -464,10 +455,10 @@ def test_ui_success(mock_port_check: MagicMock, mock_run: MagicMock, temp_db: Pa
     """Test ui command successful launch."""
     mock_run.return_value = None
 
-    result = runner.invoke(app, ["ui", str(temp_db)])
+    result = runner.invoke(["ui", str(temp_db)])
 
     assert result.exit_code == 0
-    assert "Starting beautyspot Dashboard" in result.stdout
+    assert "Starting beautyspot Dashboard" in result.output
     mock_run.assert_called_once()
 
 
@@ -477,20 +468,20 @@ def test_ui_port_in_use_auto_switch(
     mock_run: MagicMock, mock_port_check: MagicMock, temp_db: Path
 ):
     """Test ui command auto-switches port when default is in use."""
-    result = runner.invoke(app, ["ui", str(temp_db)])
+    result = runner.invoke(["ui", str(temp_db)])
 
     assert result.exit_code == 0
-    assert "Port 8501 is in use" in result.stdout
-    assert "8502" in result.stdout
+    assert "Port 8501 is in use" in result.output
+    assert "8502" in result.output
 
 
 @patch("beautyspot.cli._is_port_in_use", return_value=True)
 def test_ui_port_in_use_no_auto(mock_port_check: MagicMock, temp_db: Path):
     """Test ui command fails when port is in use and auto-port is disabled."""
-    result = runner.invoke(app, ["ui", str(temp_db), "--no-auto-port"])
+    result = runner.invoke(["ui", str(temp_db), "--no-auto-port"])
 
     assert result.exit_code == 1
-    assert "already in use" in result.stdout
+    assert "already in use" in result.output
 
 
 # =============================================================================
@@ -561,11 +552,11 @@ def workspace_with_zombies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
 
 def test_gc_dry_run(workspace_with_zombies: Path):
     """Test gc command with dry-run."""
-    result = runner.invoke(app, ["gc", "--dry-run"])
+    result = runner.invoke(["gc", "--dry-run"])
 
     assert result.exit_code == 0
-    assert "Dry run" in result.stdout
-    assert "zombie" in result.stdout
+    assert "Dry run" in result.output
+    assert "zombie" in result.output
 
     # Verify nothing was deleted
     blobs_root = workspace_with_zombies / "blobs"
@@ -575,10 +566,10 @@ def test_gc_dry_run(workspace_with_zombies: Path):
 
 def test_gc_force(workspace_with_zombies: Path):
     """Test gc command execution."""
-    result = runner.invoke(app, ["gc", "--force"])
+    result = runner.invoke(["gc", "--force"])
 
     assert result.exit_code == 0
-    assert "Cleaned up 1 orphan projects" in result.stdout
+    assert "Cleaned up 1 orphan projects" in result.output
 
     blobs_root = workspace_with_zombies / "blobs"
 
@@ -596,10 +587,10 @@ def test_gc_no_orphans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     beautyspot.mkdir()
     monkeypatch.chdir(tmp_path)
 
-    result = runner.invoke(app, ["gc"])
+    result = runner.invoke(["gc"])
 
     assert result.exit_code == 0
-    assert "No orphan storage directories found" in result.stdout
+    assert "No orphan storage directories found" in result.output
 
 
 # =============================================================================
@@ -623,8 +614,7 @@ def test_prune_without_clean(temp_db_with_blobs: tuple[Path, Path]):
     conn.close()
 
     # Run Prune with --no-clean-blobs
-    result = runner.invoke(
-        app, ["prune", str(db_path), "--days", "30", "--no-clean-blobs", "--force"]
+    result = runner.invoke(["prune", str(db_path), "--days", "30", "--no-clean-blobs", "--force"]
     )
 
     assert result.exit_code == 0
@@ -639,8 +629,7 @@ def test_prune_without_clean(temp_db_with_blobs: tuple[Path, Path]):
     assert (blob_dir / "referenced.bin").exists()
 
     # 3. Now run Clean
-    result_clean = runner.invoke(
-        app, ["clean", str(db_path), "--blob-dir", str(blob_dir), "--force"]
+    result_clean = runner.invoke(["clean", str(db_path), "--blob-dir", str(blob_dir), "--force"]
     )
     assert result_clean.exit_code == 0
 
@@ -702,9 +691,9 @@ def test_read_only_commands_refuse_foreign_sqlite_files(tmp_path: Path):
     before = foreign.read_bytes()
 
     for args in (["show", str(foreign), "abc"], ["list", str(foreign)], ["stats", str(foreign)]):
-        result = runner.invoke(app, args)
+        result = runner.invoke(args)
         assert result.exit_code == 1
-        assert "Not a beautyspot database" in result.stdout
+        assert "Not a beautyspot database" in result.output
 
     assert foreign.read_bytes() == before
     with sqlite3.connect(foreign) as conn:
@@ -714,13 +703,13 @@ def test_read_only_commands_refuse_foreign_sqlite_files(tmp_path: Path):
 
 
 def test_list_and_stats_work_without_pandas(real_workspace: Path, without_pandas):
-    result = runner.invoke(app, ["list", ".beautyspot/demo.db"])
-    assert result.exit_code == 0, result.stdout
-    assert "compute" in result.stdout
+    result = runner.invoke(["list", ".beautyspot/demo.db"])
+    assert result.exit_code == 0, result.output
+    assert "compute" in result.output
 
-    result = runner.invoke(app, ["stats", ".beautyspot/demo.db"])
-    assert result.exit_code == 0, result.stdout
-    assert "Total Tasks" in result.stdout
+    result = runner.invoke(["stats", ".beautyspot/demo.db"])
+    assert result.exit_code == 0, result.output
+    assert "Total Tasks" in result.output
 
 
 def test_gc_cleans_orphan_blobs_without_pandas(real_workspace: Path, without_pandas):
@@ -728,16 +717,16 @@ def test_gc_cleans_orphan_blobs_without_pandas(real_workspace: Path, without_pan
     blob_dir = real_workspace / ".beautyspot" / "blobs" / "demo"
     assert len(list(blob_dir.glob("*.bin"))) == 2
 
-    result = runner.invoke(app, ["gc", "--force"])
+    result = runner.invoke(["gc", "--force"])
 
-    assert result.exit_code == 0, result.stdout
+    assert result.exit_code == 0, result.output
     assert len(list(blob_dir.glob("*.bin"))) == 1
 
 
 def test_list_filter_reports_no_match(temp_db: Path):
-    result = runner.invoke(app, ["list", str(temp_db), "--func", "no_such_function"])
+    result = runner.invoke(["list", str(temp_db), "--func", "no_such_function"])
     assert result.exit_code == 0
-    assert "No tasks found for function" in result.stdout
+    assert "No tasks found for function" in result.output
 
 
 @patch("beautyspot.cli.subprocess.run")
@@ -746,7 +735,7 @@ def test_ui_binds_to_localhost_by_default(
     mock_port_check: MagicMock, mock_run: MagicMock, temp_db: Path
 ):
     """認証のないダッシュボードを、既定でネットワークに公開しないこと。"""
-    result = runner.invoke(app, ["ui", str(temp_db)])
+    result = runner.invoke(["ui", str(temp_db)])
     assert result.exit_code == 0
 
     cmd = mock_run.call_args.args[0]
@@ -758,8 +747,141 @@ def test_ui_binds_to_localhost_by_default(
 def test_ui_host_can_be_overridden(
     mock_port_check: MagicMock, mock_run: MagicMock, temp_db: Path
 ):
-    result = runner.invoke(app, ["ui", str(temp_db), "--host", "0.0.0.0"])
+    result = runner.invoke(["ui", str(temp_db), "--host", "0.0.0.0"])
     assert result.exit_code == 0
 
     cmd = mock_run.call_args.args[0]
     assert cmd[cmd.index("--server.address") + 1] == "0.0.0.0"
+
+
+# =============================================================================
+# 標準ライブラリだけで動く CLI (ADR-061)
+# =============================================================================
+
+
+def test_errors_go_to_stderr_and_set_the_exit_code(temp_db: Path):
+    result = runner.invoke(["show", str(temp_db), "nonexistent_key"])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith("Error: Cache key not found")
+
+
+def test_results_go_to_stdout_only(temp_db: Path):
+    result = runner.invoke(["list", str(temp_db)])
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    assert "my_function" in result.stdout
+
+
+def test_output_is_plain_text_when_not_a_terminal(temp_db: Path):
+    for args in (["list", str(temp_db)], ["stats", str(temp_db)], ["show", str(temp_db), "x"]):
+        assert "\033[" not in runner.invoke(args).output
+
+
+def test_table_columns_are_aligned(temp_db: Path):
+    lines = runner.invoke(["list", str(temp_db)]).stdout.splitlines()
+    header, rule, *rows = lines[1:]
+
+    assert header.split()[:2] == ["Function", "Cache"]
+    assert set(rule) == {"-", " "}
+    version_column = header.index("Version")
+    assert [row[version_column:].split()[0] for row in rows] == ["1.0.0", "1.0.0"]
+
+
+def test_wide_characters_do_not_break_alignment(capsys):
+    from beautyspot.cli import _print_table
+
+    _print_table(["Function", "Count"], [("要約", "1"), ("ask", "22")], right=("Count",))
+    header, _rule, wide, narrow = capsys.readouterr().out.splitlines()
+
+    # 全角 2 文字は 4 桁ぶん。右寄せの列の終端が揃う。
+    assert wide == "要約          1"
+    assert narrow == "ask          22"
+    assert len(header) == len(narrow)
+
+
+def test_timestamps_are_shown_in_local_time_to_the_second(temp_db: Path):
+    import re
+
+    stdout = runner.invoke(["list", str(temp_db), "--limit", "1"]).stdout
+
+    assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\s|$)", stdout)
+    assert "+00:00" not in stdout
+
+
+def test_no_command_prints_help():
+    result = runner.invoke([])
+
+    assert result.exit_code == 0
+    assert "usage: beautyspot" in result.stdout
+    for command in ("list", "show", "stats", "clear", "clean", "gc", "prune", "ui", "skill"):
+        assert command in result.stdout
+
+
+def test_version_flag():
+    result = runner.invoke(["--version"])
+
+    assert result.exit_code == 0
+    assert result.stdout.startswith("beautyspot ")
+
+
+def test_unknown_option_is_a_usage_error(temp_db: Path):
+    result = runner.invoke(["list", str(temp_db), "--no-such-option"])
+
+    assert result.exit_code == 2
+    assert "usage:" in result.stderr
+
+
+def test_prune_requires_days(temp_db: Path):
+    result = runner.invoke(["prune", str(temp_db)])
+
+    assert result.exit_code == 2
+    assert "--days" in result.stderr
+
+
+def test_confirmation_without_input_aborts(temp_db: Path):
+    """入力が無い (EOF) 場合は、削除せずに中止する。"""
+    result = runner.invoke(["clear", str(temp_db)], input="")
+
+    assert result.exit_code == 0
+    assert "Aborted" in result.output
+    conn = sqlite3.connect(temp_db)
+    assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2
+    conn.close()
+
+
+def test_confirmation_accepts_yes(temp_db: Path):
+    result = runner.invoke(["clear", str(temp_db), "--no-clean-blobs"], input="y\n")
+
+    assert result.exit_code == 0
+    assert "Deleted 2 tasks" in result.output
+
+
+def test_ui_without_streamlit_explains_how_to_install(temp_db: Path):
+    with patch("beautyspot.cli.importlib.util.find_spec", return_value=None):
+        result = runner.invoke(["ui", str(temp_db)])
+
+    assert result.exit_code == 1
+    assert "beautyspot[dashboard]" in result.stderr
+
+
+def test_cli_runs_without_third_party_cli_libraries(real_workspace: Path):
+    """typer / rich が無い環境 (pip install beautyspot の直後) でも動く。"""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "for name in ('typer', 'rich', 'click', 'pandas', 'numpy', 'pyarrow'):\n"
+        "    sys.modules[name] = None\n"
+        "from beautyspot.cli import main\n"
+        "sys.exit(main(sys.argv[1:]))\n"
+    )
+    for args in (["list"], ["list", ".beautyspot/demo.db"], ["stats", ".beautyspot/demo.db"]):
+        done = subprocess.run(
+            [sys.executable, "-c", code, *args], capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        assert "demo" in done.stdout or "compute" in done.stdout

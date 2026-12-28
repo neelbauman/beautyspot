@@ -1,10 +1,9 @@
 # tests/integration/test_pipeline_e2e.py
 
 import pytest
-from typer.testing import CliRunner
+from cli_runner import CliRunner
 from beautyspot import Spot
 from beautyspot.db import SQLiteTaskDB
-from beautyspot.cli import app
 
 runner = CliRunner()
 
@@ -114,7 +113,7 @@ def test_ml_pipeline_lifecycle(spot_env):
     print("\n--- Phase 4: CLI Stats Check ---")
 
     # 生成されたDBファイルに対してCLIコマンドを実行
-    cli_result = runner.invoke(app, ["stats", str(db_path)])
+    cli_result = runner.invoke(["stats", str(db_path)])
 
     assert cli_result.exit_code == 0
     # 出力に含まれるべきキーワードの検証
