@@ -92,4 +92,5 @@ v2.7.7 以前の変更は [GitHub Releases](https://github.com/neelbauman/beauty
 * `spot.shutdown()` の後も DB のライタースレッドが残り続け、Spot を作るたびにスレッドが増えていました。
 * pandas が無い環境で、`beautyspot gc` が孤立ファイルの削除を黙ってスキップしていました。
 * `beautyspot ui` が、認証のないダッシュボードを全ネットワークインターフェースで公開していました。
+* マシンの起動から 60 秒以内は、`gc_probability` による自動クリーンアップが一度も実行されませんでした。
 * README の Quick Start が、現在の API では動作しませんでした。README のコード例はテストで実行されるようになりました。

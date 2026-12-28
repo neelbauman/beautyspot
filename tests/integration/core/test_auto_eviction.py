@@ -64,3 +64,35 @@ def test_auto_eviction_flag_cleared_on_task_rejection(tmp_path):
 
         # スケジュール自体に失敗したので、フラグは関数内で即座にリセットされていなければならない
         assert spot._eviction_running is False
+
+
+def test_first_auto_eviction_is_not_throttled_right_after_boot(tmp_path, monkeypatch):
+    """
+    time.monotonic() は (Linux では) マシン起動からの経過秒数を返す。
+    起動直後のマシンでも、最初のエビクションが「直近 60 秒以内に実行済み」と
+    誤って判定されないことを検証する。
+    """
+    spot = bs.Spot(
+        "boot",
+        db=bs.SQLiteTaskDB(tmp_path / "boot.db"),
+        storage_backend=bs.LocalStorage(tmp_path / "blobs"),
+        gc_probability=1.0,
+    )
+    bg_loop, _ = spot._ensure_bg_resources()
+    mock_future = concurrent.futures.Future()
+
+    def mock_submit(coro):
+        coro.close()
+        return mock_future
+
+    monkeypatch.setattr("beautyspot.core.time.monotonic", lambda: 5.0)  # 起動 5 秒後
+    with patch.object(bg_loop, "submit", side_effect=mock_submit):
+        spot._trigger_auto_eviction()
+        assert spot._eviction_running is True
+
+        # 完了後の 60 秒間は、従来どおり間引かれる
+        mock_future.set_result(None)
+        assert spot._eviction_running is False
+        spot._trigger_auto_eviction()
+        assert spot._eviction_running is False
+    spot.shutdown()

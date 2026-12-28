@@ -346,7 +346,9 @@ class Spot:
         self._maintenance_lock = threading.Lock()
         self._eviction_guard_lock = threading.Lock()
         self._eviction_running = False
-        self._last_eviction_time = 0.0
+        # 「まだ一度も実行していない」を表す。0.0 にすると、time.monotonic() が
+        # 小さい環境 (起動直後のマシン) で、最初の実行まで間引かれてしまう。
+        self._last_eviction_time = float("-inf")
 
     def __enter__(self) -> "Spot":
         return self
