@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # hatch-vcs がタグからバージョンを決めるため
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Lint (ruff)
+        run: uvx ruff check .
+
+      - name: Type check (pyright)
+        run: |
+          uv run pyright src
+          uv run pyright tests/typing
+
+      - name: Test (pytest)
+        run: uv run pytest
+
+  minimal-install:
+    # extras なし (pandas / boto3 / streamlit なし) でも import と基本動作ができること
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Smoke test without optional dependencies
+        run: |
+          uv venv .venv-min
+          uv pip install --python .venv-min/bin/python .
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/.venv-min/bin/python" - <<'PY'
+          import beautyspot as bs
+
+          spot = bs.Spot("ci_smoke")
+
+          @spot.mark
+          def f(x):
+              return x * 2
+
+          assert f(2) == 4 and f(2) == 4
+          spot.shutdown()
+          PY
+          "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" list .beautyspot/ci_smoke.db
+          "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" stats .beautyspot/ci_smoke.db
+          # 同梱スキルが wheel に含まれ、インストールできること
+          "$GITHUB_WORKSPACE/.venv-min/bin/beautyspot" skill install
+          test -f .claude/skills/beautyspot/SKILL.md
+
+  docs:
+    # リンク切れやアンカー切れを検出する
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build docs (strict)
+        run: uvx --with mkdocs-material --with "mkdocstrings[python]" mkdocs build --strict
