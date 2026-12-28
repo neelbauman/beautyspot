@@ -165,6 +165,9 @@ does nothing, the others produce wrong hits or keys that never match.
 | dataclass | dict of fields | the dataclass |
 | `Enum` | its value | the enum class |
 | `NamedTuple` | list | the class |
+| `numpy.ndarray` | `.npy` bytes (no pickle) | (no annotation needed) |
+| `pandas.DataFrame`, `pandas.Series` | Arrow IPC bytes (needs `pyarrow`) | (no annotation needed) |
+| NumPy scalar (`np.int64`, `np.float32`, ...) | Python scalar | (comes back as `int` / `float` / `bool`) |
 
 Annotations may nest: `list[Answer]`, `dict[str, Answer]`, `tuple[int, Answer]`,
 `Answer | None`, `Iterator[Chunk]`.
@@ -179,6 +182,13 @@ Annotations may nest: `list[Answer]`, `dict[str, Answer]`, `tuple[int, Answer]`,
 - A union of two or more structured types (`A | B`) cannot be restored: plain
   data is returned and a WARNING is logged once.
 - Private attributes and non-field attributes are not stored.
+- Arrays and frames keep dtype, shape, index, time zones and categories.
+  `pip install "beautyspot[data]"` provides numpy, pandas and pyarrow; arrays
+  alone only need numpy. Values that cannot be stored faithfully raise
+  `SerializationError` instead of being altered: `dtype=object` arrays,
+  ndarray subclasses such as `MaskedArray` (use `np.asarray(...)`), frames
+  with mixed-type columns or duplicate column names. `DataFrame.attrs` is not
+  stored.
 
 ## Storing other types
 
@@ -196,7 +206,7 @@ class Report:
 
 spot.register_type(
     Report,
-    code=10,                                    # 0-127, unique per Spot, never reuse for another type
+    code=10,                                    # 0-119, unique per Spot, never reuse for another type
     encoder=lambda r: {"summary": r.summary},   # return plain data or bytes
     decoder=lambda d: Report(d["summary"]),
 )
@@ -208,10 +218,12 @@ def build() -> Report:
 assert build().summary == build().summary == {"ok": 1}
 ```
 
-For NumPy arrays use `np.save(buf, arr, allow_pickle=False)` /
-`np.load(buf, allow_pickle=False)`; for DataFrames use Parquet. Register
-before reading the cache. Do not introduce a pickle-based serializer unless the
-user asks for it and understands that reading the cache can then execute code.
+Codes 120-127 are reserved for the built-in array / frame formats and are
+rejected with `ValueError`. A registered type takes precedence over the
+built-in handling, so existing registrations for `np.ndarray` or
+`pd.DataFrame` keep working. Register before reading the cache. Do not
+introduce a pickle-based serializer unless the user asks for it and
+understands that reading the cache can then execute code.
 
 ## Streaming details
 
@@ -246,6 +258,9 @@ user asks for it and understands that reading the cache can then execute code.
   `clean`, `gc [--dry-run]`, `ui` (needs `beautyspot[dashboard]`, no
   authentication, binds to localhost).
 - `--func` accepts the short name or `module.qualname`.
+- The CLI needs no extra packages. Output is plain text (aligned columns)
+  on stdout; errors go to stderr. Exit codes: 0 success, 1 error, 2 usage
+  error.
 - Destructive commands prompt for confirmation; `--force` skips it. Do not use
   `--force` without the user's consent.
 

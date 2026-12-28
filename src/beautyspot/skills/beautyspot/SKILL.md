@@ -22,7 +22,9 @@ ask("hello")   # runs
 ask("hello")   # served from disk, also after a restart
 ```
 
-Requires Python 3.12+. Install with `pip install beautyspot` / `uv add beautyspot`.
+Requires Python 3.12+. Install with `pip install beautyspot` / `uv add beautyspot`
+(the only dependency is `msgpack`). Add the `data` extra
+(`pip install "beautyspot[data]"`) when functions return pandas DataFrames.
 
 ## The model in four sentences
 
@@ -96,8 +98,10 @@ assert ask("hi") == ask("hi")
 assert isinstance(ask("hi"), Answer)
 ```
 
-NumPy arrays, DataFrames and arbitrary classes are not storable by default.
-Prefer returning a dataclass / pydantic model; otherwise see
+NumPy arrays and pandas DataFrames / Series can be returned as they are
+(dtype, shape and index are kept; DataFrames need `pyarrow`, see the `data`
+extra). Arbitrary classes are not storable by default: prefer returning a
+dataclass / pydantic model; otherwise see
 [reference.md](reference.md#storing-other-types).
 
 ### Arguments that must not be part of the key

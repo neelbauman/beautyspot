@@ -6,7 +6,7 @@ header: |
   CLI コマンド実装
 level: 2.21
 links:
-- SPEC021: rlsQp3-p0d-H_25Or8qnpH6z0OVS5g9fKmjJY47F4Vk=
+- SPEC021: lZKo2OrWXdWOBeNC7Gpixmf4m8Ri8x2cZLaQurCXSUg=
 normative: true
 ref: ''
 references:
@@ -14,36 +14,47 @@ references:
   type: file
 - path: src/beautyspot/skills/beautyspot/SKILL.md
   type: file
-- path: .claude-plugin/plugin.json
+- path: pyproject.toml
   type: file
-reviewed: VbsJ9cw2aQUDBYQVJjk2ecx1wMjd9_k-ZdULQhbs2x0=
+reviewed: V0wKmuuEVG1Gev_9tdToDXUtQHYZCB3QBsDLj2rPdHQ=
 text: |
   ## 実装概要
 
-  `Typer` を利用したコマンドラインインターフェースの実装。
-  `list`, `show`, `stats`, `clear`, `clean`, `gc`, `prune`, `version` 等の
-  コマンドを提供し、`rich` ライブラリを用いてコンソール出力（テーブル、パネル、
-  プログレスバー等）をリッチにフォーマットしている。
+  標準ライブラリ（`argparse`）だけで実装したコマンドラインインターフェース (ADR-061)。
+  `list`, `show`, `stats`, `clear`, `clean`, `gc`, `prune`, `ui`, `skill`, `version` を提供する。
+  `main(argv=None) -> int` が入口で、終了コードを返す（`[project.scripts]` の
+  ラッパーが `sys.exit()` に渡す）。
 
   ## 設計判断
 
-  ### Typer と Rich の組み合わせ
+  ### 依存を持たない
 
-  Typer は型ヒントベースでコマンドやオプションを定義でき、コードの記述量と
-  メンテナンスコストを大幅に削減できる。Rich による出力は、単なるテキストではなく
-  構造化された情報（JSONやMarkdown）の視認性を劇的に向上させ、DXを高める。
+  以前は Typer と Rich を使っていたが、これらは CLI のためだけに必須依存となっていた。
+  `pip install beautyspot` の直後からすべてのコマンドと同梱スキルの導入が使えることを、
+  出力の見た目より優先した。
+
+  ### 各コマンドは終了コードを返す関数
+
+  `_cmd_<name>(args) -> int` の形に統一し、`_build_parser()` が `set_defaults(handler=...)` で
+  結び付ける。利用者に伝えるエラーは `CliError(message, code)` を送出し、`main()` が
+  `Error: ...` を標準エラー出力に書いて終了コードに変換する。途中で `sys.exit()` を
+  呼ばないので、テストからプロセス内で呼び出せる（`tests/cli_runner.py`）。
 
   ### 安全性を考慮した対話的プロンプト
 
-  `clear` や `clean` など、データを大規模に削除するコマンドについては、
-  `--force` オプションが指定されない限り、`rich.prompt.Confirm` を用いて
-  ユーザーに明示的な確認を求めることで、誤操作によるデータ喪失を防いでいる。
+  `clear` や `clean` など、データを削除するコマンドは、`--force` が指定されない限り
+  `_confirm()` で確認を求める。`y` / `yes` 以外（入力が得られない EOF を含む）は
+  中止として扱う。
 
   ## 実装メモ
 
   - コマンドは `MaintenanceService` などの内部 API を利用して処理を行う
-  - 各コマンドは特定のプロジェクト (`--project` / `-p`) に対して操作を行うが、
-    一部のコマンド（`list` 等）はワークスペース全体の走査もサポートする
+  - 表は `_print_table()` が出力する。幅は `unicodedata.east_asian_width` で計算し、全角文字を 2 桁として扱う
+  - 色は `_style()` が付ける。出力先が端末で、`NO_COLOR` が無く、`TERM=dumb` でない場合のみ。古い Windows コンソールでは付けない
+  - 日時は `_format_datetime()` でローカル時刻の秒単位にする（タイムゾーンの無い値は UTC とみなす）
+  - `--clean-blobs/--no-clean-blobs` などの対のオプションは `argparse.BooleanOptionalAction`
+  - `main()` は `parse_args()` の `SystemExit`（`--help`、使い方の誤り）を終了コードに変換する。`BrokenPipeError` は出力先を捨てて静かに終了する。`_harden_streams()` は、端末の文字コードで表せない文字を置換する設定にする
+  - `ui` は `importlib.util.find_spec("streamlit")` で有無を確認し、無ければ `beautyspot[dashboard]` を案内する
 
   ## 追補: 安全性と依存関係
 
@@ -54,7 +65,7 @@ text: |
 
   ## 追補: `skill` サブコマンド
 
-  - `skill_app`（`typer.Typer`）を `app.add_typer(..., name="skill")` で登録し、`install` / `show` / `path` を提供する。
+  - `skill` サブパーサーの下に `install` / `show` / `path` を登録する。
   - 同梱スキルの場所は `Path(__file__).parent / "skills" / "beautyspot"`。hatchling は `src/beautyspot` 配下のファイルをすべて wheel に含めるため、追加の設定は不要。
   - `install` は、まず全ファイルを比較して「同梱版と内容が異なる既存ファイル」を集め、`--force` が無ければ何も書き込まずに終了する（部分的に上書きした状態を残さない）。内容が同じファイルは書き込まない。
   - `show` は rich を通さず `typer.echo` で出力する（Markdown の記法が解釈されないようにするため）。

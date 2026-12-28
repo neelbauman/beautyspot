@@ -15,6 +15,7 @@ from typing import (
     Protocol,
     runtime_checkable,
 )
+from beautyspot._data import NOT_DATA, RESERVED_EXT_CODES, decode_data, encode_data
 from beautyspot.exceptions import SerializationError
 
 T = TypeVar("T")
@@ -61,6 +62,11 @@ def _encode_builtin(obj: Any) -> Any:
         # JSON 互換の形にする (datetime -> str など)。LLM SDK の応答はもともと
         # JSON 由来であり、model_validate でそのまま読み戻せる。
         return obj.model_dump(mode="json")
+    # NumPy 配列 / pandas の DataFrame・Series (ADR-062)。こちらは素のデータでは
+    # 忠実に表せないため、標準のバイナリ形式を拡張型として埋め込む。
+    data = encode_data(obj)
+    if data is not NOT_DATA:
+        return data
     return _NOT_BUILTIN
 
 
@@ -135,6 +141,12 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
     ):
         if not (0 <= code <= 127):
             raise ValueError(f"ExtCode must be between 0 and 127, got {code}.")
+        if code in RESERVED_EXT_CODES:
+            raise ValueError(
+                f"ExtCode {code} is reserved for beautyspot's built-in formats "
+                f"({RESERVED_EXT_CODES.start}-{RESERVED_EXT_CODES.stop - 1}). "
+                f"Use a code between 0 and {RESERVED_EXT_CODES.start - 1}."
+            )
 
         with self._write_lock:
             if code in self._decoders:
@@ -231,8 +243,9 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
         raise SerializationError(
             f"Object of type '{obj_type.__name__}' is not serializable.\n"
             f"Value: {obj_repr}...\n"
-            "Hint: dataclasses, pydantic models, enums and sets are supported out of "
-            "the box. For other types, use `spot.register(...)`."
+            "Hint: dataclasses, pydantic models, enums, sets, numpy arrays and pandas "
+            "DataFrames are supported out of the box. For other types, use "
+            "`spot.register(...)`."
         )
 
     def _ext_hook(self, code: int, data: bytes) -> Any:
@@ -255,6 +268,8 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
                     f"CRITICAL: Failed to decode custom type (ExtCode={code}).\n"
                     "The cached data might be corrupted or incompatible with the current decoder."
                 ) from e
+        if code in RESERVED_EXT_CODES:
+            return decode_data(code, data)
         raise SerializationError(
             f"Received ExtType with unregistered code={code}. "
             "The cache may have been created with a different serializer configuration."

@@ -6,13 +6,15 @@ header: |
   MsgpackSerializer 実装
 level: 2.12
 links:
-- SPEC012: RSpuxr_bxNF9Sv8lgAduEc2N2WPSRIQTL6F-SSk20x0=
+- SPEC012: NK9zpsEijNSKt6OTzOIKBSROnKQpr-HMZtnMI2Kn_xE=
 normative: true
 ref: ''
 references:
 - path: src/beautyspot/serializer.py
   type: file
-reviewed: TfFsP2UThS22UA6YUvWXPzinKrPMELK49t4NyBml3hI=
+- path: src/beautyspot/_data.py
+  type: file
+reviewed: 3tUtTZHM-5amsYqxcXmRlOsMCNb3mRq-pZEa542kDDk=
 text: |
   ## 実装概要
 
@@ -46,7 +48,7 @@ text: |
 
   ## 実装メモ
 
-  - `register()` の code は 0-127（msgpack ExtType の制約）
+  - `register()` の code は 0-119。120-127 は組み込み形式のために予約しており、`ValueError` で拒否する（ADR-062）
   - 同一型や同一 code の重複登録は `ConfigurationError` で拒否
   - `_ext_hook` 内のデシリアライズは再帰的に `msgpack.unpackb(ext_hook=self._ext_hook)` を
     呼ぶことで、ネストされたカスタム型も復元できる
@@ -59,3 +61,13 @@ text: |
   ## 追補: 登録なしで扱う型 (ADR-059)
 
   `_default_packer()` は、登録済みの型に該当しない場合に `_encode_builtin(obj)` を呼ぶ。`set` / `frozenset` → `list`、`Enum` → `.value`、dataclass → フィールドの dict（`dataclasses.fields` による浅い変換。`asdict` は入れ子の登録済み型まで dict に潰してしまうため使わない）、pydantic v2 モデル（`model_validate` と `model_dump` を持つ型をダックタイピングで判定）→ `model_dump(mode="json")`。該当しなければ番兵 `_NOT_BUILTIN` を返し、従来どおり `SerializationError` を送出する。型の情報は一切保存しない。
+
+  ## 追補: 配列・表データの組み込み形式 (ADR-062)
+
+  - 形式の実装は `src/beautyspot/_data.py` に分離した。`encode_data(obj)` は、該当する値なら `msgpack.ExtType`（または Python のスカラー）を、該当しなければ `NOT_DATA` を返す。`decode_data(code, data)` は予約済みコードのデータを復元する。
+  - `_encode_builtin()` は、dataclass / pydantic などの判定の後に `encode_data()` を呼ぶ。`_ext_hook()` は、登録済みのデコーダが無く、コードが `RESERVED_EXT_CODES` に含まれる場合に `decode_data()` を呼ぶ。登録済みの型はそれより先に処理されるので、利用者の登録が優先される。
+  - 型の判定は、`type(obj).__module__` の先頭（`numpy` / `pandas`）で絞り込んでから `sys.modules` 経由でライブラリを参照する。該当する型の値が存在するなら、そのライブラリは import 済みである。beautyspot 側からこれらを import することはない（復元時を除く）。
+  - 派生型を除外するため、`isinstance` ではなく `type(obj) is np.ndarray` / `pd.DataFrame` / `pd.Series` で判定する。ndarray の派生型は、`.npy` にすると付加情報が失われるので `SerializationError` にする。
+  - 配列は `np.save(buf, arr, allow_pickle=False)` / `np.load(..., allow_pickle=False)`。DataFrame は `pa.Table.from_pandas(df, preserve_index=True)` を Arrow IPC stream に書き、`pa.ipc.open_stream(data).read_all().to_pandas()` で読む。
+  - Series は `to_frame()` で 1 列の DataFrame にする。列名として `None` を表せないため、名前が `None` だったかを先頭 1 バイトに記録する。
+  - `np.generic.item()` が NumPy の型のままの値を返す場合（`np.longdouble`）は `NOT_DATA` を返す。そのまま返すと msgpack が `default` を再帰的に呼び続けるため。
