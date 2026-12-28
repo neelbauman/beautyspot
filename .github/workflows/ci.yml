@@ -32,7 +32,9 @@ jobs:
         run: uv sync --all-groups
 
       - name: Lint (ruff)
-        run: uvx ruff check .
+        # .pre-commit-config.yaml と同じバージョンに固定する。
+        # (新しい ruff は既定のルールが増えるため、固定しないと結果が変わる)
+        run: uvx ruff@0.12.8 check .
 
       - name: Type check (pyright)
         run: |
@@ -89,5 +91,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build docs (strict)
-        run: uvx --with mkdocs-material --with "mkdocstrings[python]" mkdocs build --strict
+      - name: Build docs (fail on warnings)
+        # quality_report.md が参照する画像 (docs/statics/img/generated/) は
+        # `make report` の生成物で Git 管理外のため、その警告だけは許容する。
+        # それ以外の警告 (リンク切れなど) があれば失敗させる。
+        shell: bash
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: |
+          set -o pipefail
+          uvx --with mkdocs-material --with "mkdocstrings[python]" mkdocs build 2>&1 | tee build.log
+          if grep "WARNING" build.log | grep -v "statics/img/generated/"; then
+            echo "::error::mkdocs reported warnings"
+            exit 1
+          fi
