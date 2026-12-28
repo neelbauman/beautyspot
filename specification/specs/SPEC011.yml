@@ -15,7 +15,7 @@ links:
 - ARCH004: gR_7wx5EpD_LA3s4JJTJmD1-WOKDjlo563zos3pn-aE=
 normative: true
 ref: ''
-reviewed: ThkSRiJ-apEY3KYYZbV3v3M2us2GXLKdMUrievTgUXg=
+reviewed: 2NN1AOqL-7Yv1mzf81JKgJsojZn2f7fT2eWtMPEHHiI=
 text: |
   ## インターフェース
 
@@ -50,3 +50,7 @@ text: |
   ## 設計判断
 
   パフォーマンスとストレージ容量のトレードオフを最適化するため。小さなデータはDBに直接保存してI/Oを減らし、大きなデータはBlobストレージにオフロードする閾値判定の仕組みを定義した。
+
+  ## 既定のポリシー (ADR-059)
+
+  ファクトリ関数は、`save_blob` と `storage_policy` のどちらも指定されない場合、`ThresholdStoragePolicy(threshold=blob_threshold)`（既定 1 MiB）を使用する。`save_blob=True` は `AlwaysBlobPolicy`、`save_blob=False` は `WarningOnlyPolicy` とする。

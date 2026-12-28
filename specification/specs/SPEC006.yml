@@ -15,7 +15,7 @@ links:
 - ARCH002: HVEL9BgCJqagLk2CA_ksXF9TleinSEfxiUcowkxwoJs=
 normative: true
 ref: ''
-reviewed: ekqwcPXDF6SoFg78leXwJRbFBAk5osCGbgN3S_6TMZI=
+reviewed: Hd0j5dBrw-D7Szyb_oqodU8HVDRJ3r-VoGhrrn4JfNM=
 text: |
   ## インターフェース
 
@@ -52,7 +52,7 @@ text: |
 
   ## エッジケース
 
-  - **シグネチャ不一致**: 引数が関数のシグネチャと合わない場合は `TypeError` を送出する（実行前バリデーション）
+  - **シグネチャ不一致**: 引数が関数のシグネチャと合わない場合は `ArgumentBindingError`（`TypeError` のサブクラス）を送出する。実行エンジンはこれを捕捉し、関数をそのまま呼び出して Python 本来の `TypeError` を送出させる (ADR-059)
   - **デフォルト値の変更**: 関数のデフォルト値が変わると、同じ引数でもハッシュ値が変わる（意図的な挙動）
 
   ## 設計判断

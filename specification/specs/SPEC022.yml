@@ -15,7 +15,7 @@ links:
 - ARCH012: hW3or0rWk3VR85KbFZLWVy86eEU4W4vrzC05CwTYy68=
 normative: true
 ref: ''
-reviewed: K5nrjvTLtLXirHwlQQ-la6fSf5WQ-pZdz-Cp_eyJPng=
+reviewed: 1tUvNswuyK9t1WoB46facZAiRsh_zeaRKQg26u-foAs=
 text: |
   ## インターフェース
 
@@ -43,7 +43,7 @@ text: |
   | `db` | `.beautyspot/{name}.db` |
   | `blobs` | `.beautyspot/blobs/{name}/` |
   | `serializer` | `MsgpackSerializer()` |
-  | `policy` | `WarningOnlyPolicy` (閾値10MB) |
+  | `policy` | `ThresholdStoragePolicy` (閾値 `blob_threshold`、既定 1 MiB) |
 
   ## エラーハンドリング
 
@@ -56,3 +56,25 @@ text: |
   ## 設計判断
 
   Spotクラスの初期化において、DIコンテナとして機能するファクトリを提供し、ユーザーが複雑なコンポーネント構成を意識することなく、シンプルにライブラリを利用開始できるようにするため。
+
+  ## 追加のパラメータと解決規則
+
+  | パラメータ | デフォルト | 説明 |
+  |---|---|---|
+  | `strict_keys` | `False` | 引数から安定したキーを生成できないとき、`False` はキャッシュを迂回して警告、`True` は `KeyGenerationError` を送出する (ADR-055) |
+  | `default_wait` | — | （非推奨）`save_sync` の旧名。`DeprecationWarning` を出して `save_sync` として扱う |
+
+  - 注入されたコンポーネントの有無は `is None` で判定する（`__len__` / `__bool__` を持つ実装が偽と評価されて既定値に差し替わらないこと）。
+  - `cache=` に組み立て済みの `CacheManager` が渡された場合、既定の DB・ストレージ・シリアライザは**生成しない**（使われない `.beautyspot/{name}.db` やライタースレッドを作らない）。
+  - Spot が DB を所有するのは、`db` も `cache` も渡されず、ファクトリが既定の DB を生成した場合に限る（ADR-050）。
+
+  ## 保存先の自動判定と保持期間の既定 (ADR-059)
+
+  | パラメータ | デフォルト | 説明 |
+  |---|---|---|
+  | `save_blob` | `None` | `None`: `ThresholdStoragePolicy(threshold=blob_threshold)`、`True`: `AlwaysBlobPolicy`、`False`: `WarningOnlyPolicy(warning_threshold=blob_threshold)` |
+  | `blob_threshold` | `1048576` | blob ストレージへ保存するサイズのしきい値（バイト） |
+  | `blob_warning_threshold` | — | （非推奨）`blob_threshold` の旧名。`DeprecationWarning` を出して読み替える |
+  | `lifecycle_policy` | `None` | 指定しない場合、保持期間は無期限 |
+
+  `storage_policy` が明示的に渡された場合は、`save_blob` / `blob_threshold` よりそれを優先する。

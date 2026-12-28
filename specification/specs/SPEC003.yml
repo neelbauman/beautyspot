@@ -15,7 +15,7 @@ links:
 - ARCH001: njFV9W_NXjx3dMCDMAVXf0g99DYN8tKwPHU5nP1tFhA=
 normative: true
 ref: ''
-reviewed: SITZt0HWY5ZIrlTr1KfRRveRSfGk9rOoj-w3lzsJitk=
+reviewed: XHFgBsS4vWfEoehTNUNieG5gc2264giFfw2PoPwIGhs=
 text: |
   ## 概要
 
@@ -39,8 +39,8 @@ text: |
 
   ## エラーハンドリング
 
-  - **ジェネレータ関数の拒否**: `inspect.isgeneratorfunction` または `inspect.isasyncgenfunction` で真となるジェネレータ・非同期ジェネレータが渡された場合、サポート対象外として即座に `ConfigurationError` を送出する。
-  - 保存タスク中のバックグラウンドエラーは、同期・非同期ともに `on_background_error` コールバックが設定されていればそこに処理が委譲される。
+  - **ジェネレータ関数**: `inspect.isgeneratorfunction` または `inspect.isasyncgenfunction` で真となる関数は、ストリームとして `_execute_stream_sync()` / `_execute_stream_async()` に委譲する（SPEC001「ストリーミング」、ADR-060）。
+  - 保存タスク中のバックグラウンドエラーは、同期・非同期ともに `on_save_error` コールバックが設定されていればそこに処理が委譲される。
 
   ## エッジケース
 

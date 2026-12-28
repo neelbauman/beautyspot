@@ -2,10 +2,15 @@ active: true
 derived: false
 gherkin: |
   Feature: S3Storage
-    Scenario: Storing large blobs in Amazon S3
-      Given an S3Storage instance configured with a valid URI
-      When data is saved to the storage
-      Then it is uploaded to S3, using multipart upload for data exceeding 5GB
+    Scenario: Storing and retrieving blob data in S3
+      Given an S3Storage instance configured with a bucket and prefix
+      When data is saved and then loaded by its location
+      Then the same bytes are returned
+
+    Scenario: Garbage collection never touches objects the storage did not write
+      Given a bucket containing objects under sibling prefixes and unrelated files under the same prefix
+      When list_keys is called
+      Then only the direct children of the configured prefix that end with .bin are returned
 groups:
 - STORE
 header: |
@@ -15,7 +20,7 @@ links:
 - ARCH004: gR_7wx5EpD_LA3s4JJTJmD1-WOKDjlo563zos3pn-aE=
 normative: true
 ref: ''
-reviewed: 2R4q63eIDFBXPgHQROfP1lIXCW6a0mZjzAVTyK0oLQc=
+reviewed: YUoVt-3RpCiVzKZz51FlNvrx_Bc797nPDL1SFT_8Cm0=
 text: |
   ## インターフェース
 
@@ -55,3 +60,10 @@ text: |
   ## 設計判断
 
   クラウドネイティブな環境において、キャッシュデータをS3等のオブジェクトストレージに分散保存し、複数インスタンス間で安全に共有できるようにするため。
+
+  ## `list_keys` の範囲
+
+  `list_keys()` の結果は、ガベージコレクションにおける削除候補になる。したがって、**この Storage 自身が `save()` で書き込んだオブジェクトだけ**を返さなければならない。
+
+  - 一覧の問い合わせは `Prefix="{prefix}/"`（末尾スラッシュ付き）で行う。S3 の Prefix は文字列の前方一致であり、スラッシュが無いと `exp` が `exp2/...` や `exp-prod/...` にも一致するため。
+  - 返すのは `{prefix}/{key}.bin` の形をした直下のオブジェクトのみとする。サブフォルダ配下のオブジェクトや、`.bin` 以外のオブジェクトは返さない。

@@ -6,6 +6,16 @@ gherkin: |
       Given an object of any supported type
       When canonicalize is called on the object
       Then it recursively converts the object into a stable, sortable primitive representation
+
+    Scenario: Refusing to guess a key for an unidentifiable value
+      Given a value whose content cannot be identified, such as a lock, a stream or a lambda
+      When canonicalize is called on the value
+      Then it raises KeyGenerationError instead of falling back to str()
+
+    Scenario: Equal content yields equal keys regardless of object identity
+      Given two pandas DataFrames or two Path objects with the same content
+      When canonicalize is called on each of them
+      Then both produce the same canonical form
 groups:
 - KEY
 header: |
@@ -15,7 +25,7 @@ links:
 - ARCH002: HVEL9BgCJqagLk2CA_ksXF9TleinSEfxiUcowkxwoJs=
 normative: true
 ref: ''
-reviewed: O-Ed-ZYg2nZC0bofNauyQsz8eB-Yi3sfrSvNcy8ks18=
+reviewed: 49orNxRHokY-vC945oc2lK_Lb5p_DFiQCN-akg7mpXc=
 text: |
   ## インターフェース
 
@@ -34,7 +44,11 @@ text: |
   - **dict**: キーでソートし、`[[k1, v1], [k2, v2], ...]` のリストに変換
   - **list / tuple / set / frozenset / deque**: それぞれ専用の型タグ（例: `"__list__"`) を付与し、要素を再帰的に正規化。集合型はソートを行う
   - **Enum**: `("__enum__", module, qualname, value)` に変換
-  - **カスタムオブジェクト**: `__dict__` または `__slots__` から属性を取得し、型名と共に正規化
+  - **カスタムオブジェクト**: Python で定義されたクラスのインスタンスは、`__dict__` または `__slots__` から属性を取得し、型名と共に正規化
+  - **標準ライブラリの値型**: `datetime` / `date` / `time` / `timedelta`、`Decimal`、`Fraction`、`UUID`、`complex`、`range`、`re.Pattern`、`PurePath`、`bytearray` / `memoryview`、`SimpleNamespace`、`MappingProxyType` は、型タグと値で正規化する（値とその文字列表現は区別される）
+  - **callable**: モジュールレベルの関数・組み込み関数は `モジュール名 + qualname`、束縛メソッドは `__self__` と `__func__`、`functools.partial` は `func` / `args` / `keywords` で正規化する
+  - **クラス（型オブジェクト）**: `("__class__", module, qualname, データ属性, アノテーション)` に変換する。メソッド・ディスクリプタ・dunder 属性は含めない
+  - **pandas**: DataFrame / Series / Index は、行ハッシュ（`hash_pandas_object`）・列名・dtype・名前から内容ベースで正規化する。pandas は遅延 import とし、未インストールでも動作する
 
   ## パラメータ詳細
 
@@ -46,8 +60,15 @@ text: |
 
   ## エラーハンドリング
 
-  - **未対応型**: 警告をログ出力し、`str(obj)` にフォールバックする
-  - **循環参照**: `RecursionError` をキャッチし、その階層で `str()` による正規化に切り替える
+  内容を確実に識別できない値に対しては `KeyGenerationError` を送出する。`str()` / `repr()` へのフォールバックは行わない (ADR-055)。
+
+  - **内部状態が見えないオブジェクト**: 専用ハンドラが無く、MRO に C 実装の型（`object` 以外で `Py_TPFLAGS_IMMUTABLETYPE` を持つクラス）を含むインスタンス。例: ロック、ストリーム、ジェネレータ、ソケット
+  - **object 型の NumPy 配列**: バイト列がポインタであり内容を表さない
+  - **lambda・ローカル関数**: 安定した名前を持たない
+  - **循環参照・深すぎるネスト**: `RecursionError` は `KeyGen` / `KeyGenPolicy` の層で `KeyGenerationError` に変換する
+  - **ハッシュできないセルを含む pandas オブジェクト**
+
+  エラーメッセージには、対象の型名と対処方法（`KeyGen.ignore`、カスタム `keygen`、`canonicalize.register`）を含める。`KeyGenPolicy` 経由の場合は、原因となった引数名を付加する。
 
   ## エッジケース
 

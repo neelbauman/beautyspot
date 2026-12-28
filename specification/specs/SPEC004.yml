@@ -15,7 +15,7 @@ links:
 - ARCH002: HVEL9BgCJqagLk2CA_ksXF9TleinSEfxiUcowkxwoJs=
 normative: true
 ref: ''
-reviewed: DKyUBmlA9BopEc2xhx1iqWg0dy2OaZXRuxju4nHr7qU=
+reviewed: iYtk4_-WCaub7F_DpSMEQVr6XFMgIhf-fqMwvMRfJuM=
 text: |
   ## インターフェース
 
@@ -48,14 +48,19 @@ text: |
 
   ## エラーハンドリング
 
-  - **再帰制限超過**: `RecursionError` 発生時は、安全のため `str((args, kwargs))` のハッシュをフォールバックとして使用する
-  - **パック失敗**: MessagePack シリアライズに失敗した場合は、警告をログ出力した上で `str()` ベースのハッシュを返す
+  - **再帰制限超過**: `RecursionError`（循環参照・深すぎるネスト）は `KeyGenerationError` に変換して送出する
+  - **パック失敗**: MessagePack シリアライズに失敗した場合は `KeyGenerationError` を送出する
+  - いずれの場合も `str()` ベースのハッシュへのフォールバックは行わない (ADR-055)
 
   ## エッジケース
 
   - **空の引数**: 引数なしの場合も `[(), {}]` の構造として一定のハッシュ値を生成する
-  - **非決定的な repr**: フォールバック時の `str()` はオブジェクトによっては実行ごとに変わる可能性があるため、明示的な正規化が推奨される
+  - **64 ビットを超える整数**: MessagePack の整数範囲に収まらないため、正規化の段階で `("__bigint__", 10進文字列)` に変換され、値ごとに異なるキーになる
 
   ## 設計判断
 
   生成されたキャッシュキーが環境や実行ごとにブレることなく、常に一意であることを保証するため。ハッシュ衝突のリスクが極めて低く、暗号学的に安全で広く利用されるSHA-256を採用した。
+
+  ## 既定のキー関数 (ADR-059)
+
+  `keygen` が指定されていない関数の既定のキー関数は、空の戦略を持つ `KeyGenPolicy` を関数に束縛したもの（`KeyGenPolicy({}).bind(func)`）とする。引数はシグネチャに束縛され、既定値が適用され、定義順に正規化された値のリストが `hash_items()` でハッシュされる。`_default(args, kwargs)` は、シグネチャを取得できない関数に対するフォールバックとしてのみ使用する。

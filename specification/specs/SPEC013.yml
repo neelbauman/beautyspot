@@ -15,7 +15,7 @@ links:
 - ARCH005: f7IpeWL9LR7SQ3LP4FNILP4SUho1yMVkYhHP8_dKm8Y=
 normative: true
 ref: ''
-reviewed: 8SbtALw18uXNF-e3isaTGtrntgRaXCf_qCYm32RhK2M=
+reviewed: XY-WB4VT6AsivS1cPs_HwSyHTtkM-XouDZQMuYvIYto=
 text: |
   ## インターフェース
 
@@ -60,3 +60,7 @@ text: |
   ## 設計判断
 
   標準では対応できないユーザー定義のクラス（Pandas DataFrameやPydanticモデル等）を、MessagePack経由で安全にシリアライズ・デシリアライズするための登録インターフェースを提供するため。
+
+  ## 登録が不要な型 (ADR-059)
+
+  pydantic v2 モデル・dataclass・`Enum`・`set` / `frozenset` は、登録なしで保存できる（SPEC012）。登録が必要なのは、それ以外の型（NumPy 配列、DataFrame、任意のクラス）に限られる。登録した型は、戻り値アノテーションが無くても元の型で復元される。

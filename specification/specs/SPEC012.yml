@@ -15,7 +15,7 @@ links:
 - ARCH005: f7IpeWL9LR7SQ3LP4FNILP4SUho1yMVkYhHP8_dKm8Y=
 normative: true
 ref: ''
-reviewed: qy_cAQSefWiE0b85HLrbQHw3bFkWdTggTaLvSEdpK0M=
+reviewed: ul_kp628SmUFy6npv8m2RwlHXGBkJkhR-aGGjnqm6BE=
 text: |
   ## インターフェース
 
@@ -56,3 +56,27 @@ text: |
   ## 設計判断
 
   JSONよりも高速でコンパクトであり、バイナリデータにもネイティブに対応できるMessagePackをデフォルトのシリアライザとして採用し、キャッシュのI/Oオーバーヘッドを最小化するため。
+
+  ## dict のキー (ADR-057)
+
+  - 復元は `strict_map_key=False` で行い、`int` など文字列以外をキーに持つ dict を復元できること。保存できた値は読み出せなければならない（保存できるのに読み出しで必ず失敗する値は、永久にキャッシュミスし続けるため）。
+  - カスタム型のペイロード内の dict についても同様とする。
+
+  ## 既知の制約
+
+  - シリアライザ単体では、`tuple` は `list` として復元される（MessagePack に区別が無いため）。元の型への復元は、戻り値アノテーションに基づいて実行エンジン側（`restore.Restorer`）が行う (SPEC001)。
+
+  ## 登録なしで扱う型 (ADR-059)
+
+  登録済みの型に該当しないオブジェクトは、次の順で変換する。いずれも**型の情報を保存しない**（データだけを保存する）。
+
+  | 型 | 保存する形 |
+  |---|---|
+  | `set` / `frozenset` | `list` |
+  | `Enum` | `.value` |
+  | dataclass のインスタンス | フィールド名 → 値の dict（浅い変換。入れ子は再帰的に同じ規則で処理される） |
+  | pydantic v2 モデル（`model_validate` と `model_dump` を持つ型） | `model_dump(mode="json")` の結果 |
+
+  - 登録済みの型（およびそのサブクラス）は、上記より優先する。
+  - pydantic は import しない（ダックタイピングで判定する）。
+  - いずれにも該当しない場合は `SerializationError` とし、メッセージに「dataclass・pydantic モデル・enum・set は登録なしで扱えること」と `spot.register(...)` の案内を含める。

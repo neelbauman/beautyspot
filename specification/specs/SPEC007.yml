@@ -15,7 +15,7 @@ links:
 - ARCH003: 2KJqTKqCFN5mQa7-RMJPnJyDRcoDbYEP3VEEldkVXMY=
 normative: true
 ref: ''
-reviewed: 88A_UWCTo2UywsFiVDo9S2kXZa3mKn9tE9phw-M4tCY=
+reviewed: Lqsiqdiyee3pYA1lIuok449sWnFuFdP2JtnZXUogMS4=
 text: |
   ## インターフェース
 
@@ -38,6 +38,7 @@ text: |
   - コンストラクタ (`__init__`) でスキーマ初期化を完了し、構築後のインスタンスは即座に使用可能な状態とする（RAII）。
   - `init_schema()` は冪等であり、複数回呼び出しても安全である。
   - `tasks` テーブルの存在を確認し、必要に応じて自動的に `ALTER TABLE` によるカラム追加（マイグレーション）を行う。
+  - インデックス `idx_func_identifier` / `idx_expires_at` / `idx_updated_at` は、マイグレーションの有無に関係なく `CREATE INDEX IF NOT EXISTS` で必ず作成する（新規作成した DB にも存在すること）。
 
   ### タイムアウトとフェイルファスト
   - 全ての書き込み操作は `timeout` 秒以内に完了する必要がある。
@@ -66,3 +67,18 @@ text: |
   ## 設計判断
 
   デフォルトのメタデータ保存先として、追加のサーバー構築が不要で、かつ高速なSQLiteを使用するため。WALモードなどを駆使して並行書き込み性能を確保する具体的な実装方針を定義した。
+
+  ## ワークスペースの初期化
+
+  - DB ファイルの親ディレクトリが存在しない場合は作成し、その中に内容が `*` の `.gitignore` を置く。
+  - **親ディレクトリがすでに存在していた場合は `.gitignore` を書き込まない。** 利用者の既存ディレクトリにある無関係なファイルを Git の管理対象から外さないため（ADR-046 の補足）。
+
+  ## pandas に依存しない照会
+
+  CLI から利用するため、pandas を必要としない次の照会を提供する。
+
+  | メソッド | 説明 |
+  |---|---|
+  | `get_task_summaries(limit, func)` | メタデータを新しい順に `list[dict]` で返す。`result_data` 本体は読まず、バイト数を `result_size` として返す。`func` は関数名・識別子への部分一致で、**件数制限の前に**適用する。LIKE のワイルドカードは文字として扱う |
+  | `get_stats(top_n)` | 総件数・関数の種類数・結果種別ごと・コンテンツ種別ごと・関数ごと（上位 `top_n`）の件数を、**全件を対象に** SQL で集計して返す |
+  | `is_task_db(path)` (static) | 指定ファイルが `tasks` テーブルを持つ SQLite DB かを、読み取り専用 (`mode=ro`) で判定する。対象ファイルを一切変更しない |

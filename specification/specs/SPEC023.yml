@@ -15,7 +15,7 @@ links:
 - ARCH013: 7zKYsJiNUWIE5G_TbmIpRMEMc9zqUML8JCdzM6SjuzM=
 normative: true
 ref: ''
-reviewed: Cpckhjgx4C7SFoPZ-EybMgaPuImFM5r6QqB5FwXvBQ0=
+reviewed: RYPQcDYmtm1vXctq-Owt5aGn1BwTUqId-hOWYA7XcCM=
 text: |
   ## インターフェース
 
@@ -98,7 +98,8 @@ text: |
 
   ## エラーハンドリング
 
-  - **実行者失敗**: 実行者が例外を投げた場合、待機者全員にも同じ例外が伝播される。
+  - **実行者失敗**: 実行者が `Exception` を投げた場合、待機者全員にも同じ例外が伝播される。
+  - **実行者の中断**: 実行者が `Exception` ではない `BaseException`（`asyncio.CancelledError`、`KeyboardInterrupt`、`SystemExit` など）で終了した場合、それは関数の結果ではないため**待機者と共有しない**。待機者は速やかに起床し、自分で実行をやり直す（待機者のうち 1 つが新しい実行者になる）。例: Web アプリでクライアント 1 件が切断しても、同じキーを待つ他のリクエストは `CancelledError` にならない。
   - **タイムアウト**: タイムアウト時は待機を解除し、自らが実行者となって再試行（またはエラー）を試みる。
 
   ## エッジケース

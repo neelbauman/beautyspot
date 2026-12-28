@@ -1,11 +1,21 @@
 active: true
 derived: false
 gherkin: |
-  Feature: CLI Commands
-    Scenario: Managing the cache via command line
-      Given the beautyspot CLI
-      When a command like gc, stats, or list is executed
-      Then it performs the requested operation and displays formatted results in the terminal
+  Feature: CLI commands
+    Scenario: Inspecting and maintaining a cache from the command line
+      Given a beautyspot database with recorded tasks
+      When a CLI command such as list, show, stats or gc is executed
+      Then it reports or maintains the cache contents
+
+    Scenario: Refusing to open a foreign SQLite file
+      Given a SQLite file that is not a beautyspot database
+      When a CLI command is pointed at it
+      Then the command exits with an error and the file is left unmodified
+
+    Scenario: The dashboard is not exposed to the network by default
+      Given no --host option
+      When the ui command is executed
+      Then the dashboard listens on localhost only
 groups:
 - CLI
 header: |
@@ -15,7 +25,7 @@ links:
 - ARCH011: MuEszjxI2CEtYDj9vnuASs-Y55-4Zf45GBu_6uBGI-I=
 normative: true
 ref: ''
-reviewed: LjwVvBZ6dXMXzvZYpV7lyDkvuesIlWnVeNjEP5KhBUI=
+reviewed: 02eIM83R1tkBy425tfgl2REvmhHcY-88wgMBVBt2CCg=
 text: |
   ## インターフェース
 
@@ -53,3 +63,24 @@ text: |
   ## 設計判断
 
   運用者がPythonコードを書くことなく、CLIから手軽にキャッシュの統計情報確認やガベージコレクションを実行できるようにし、運用保守のコストを下げるため。
+
+  ## 安全性と依存関係
+
+  - **無関係な SQLite ファイルを変更しない**: DB パスを受け取るコマンドは、対象が `tasks` テーブルを持つ beautyspot の DB であることを読み取り専用で確認してから開く。そうでなければ、エラーメッセージを表示して終了コード 1 で終了し、対象ファイルにもその親ディレクトリにも何も書き込まない。
+  - **pandas に依存しない**: `list` / `stats` / `gc` は pandas が無い環境で動作する。`stats` は全件を集計する。`list --func` の絞り込みは件数制限の前に適用する。`gc` は、タスクの有無の判定に pandas を使わない（pandas が無いことを理由に孤立 blob の掃除を黙ってスキップしない）。
+  - **ダッシュボードの公開範囲**: `ui` は `--host`（既定 `localhost`）で指定したアドレスにのみ待ち受ける。ダッシュボードには認証が無く、キャッシュの閲覧と削除ができるため、既定でネットワークに公開しない。
+
+  ## 同梱スキル (`skill` サブコマンド)
+
+  コーディングエージェント向けのスキル（`src/beautyspot/skills/beautyspot/`）を、パッケージに同梱して配布する。
+
+  | コマンド | 振る舞い |
+  |---|---|
+  | `skill install` | 同梱スキルを `<スキルディレクトリ>/beautyspot/` にコピーする。既定のスキルディレクトリは `./.claude/skills`、`--user` で `~/.claude/skills`、`--target DIR` で任意のディレクトリ。`--user` と `--target` の同時指定は終了コード 2 |
+  | `skill show` | スキルを 1 つの Markdown として標準出力に書き出す（フロントマターを除き、リファレンスを連結する）。`--brief` は本体のみ |
+  | `skill path` | 同梱スキルのディレクトリを表示する |
+
+  - **上書きしない**: インストール先に、同梱版と内容の異なるファイルがある場合、`--force` が無ければ何も書き込まず、対象のファイルを表示して終了コード 1 で終了する。
+  - **冪等**: 内容が同じ場合は何も書き込まず、最新である旨を表示する。
+  - **無関係なファイルを消さない**: インストール先にある、スキルに含まれないファイルには触れない。
+  - スキルに記載した `python` のコード例は、テストで実行される（TST034）。

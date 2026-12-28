@@ -6,6 +6,26 @@ gherkin: |
       Given a target function to be cached
       When the function is decorated with @spot.mark
       Then subsequent calls with the same arguments return the cached result instead of executing the function
+
+    Scenario: The first call and a cache hit return the same value
+      Given a marked function annotated to return a dataclass or pydantic model
+      When it is called twice with the same arguments
+      Then both calls return equal values of the annotated type and the function runs once
+
+    Scenario: Equivalent call styles share one entry
+      Given a marked function with a parameter x and a default y
+      When it is called as f(3), f(x=3) and f(3, y=<default>)
+      Then the function runs once
+
+    Scenario: A completed stream is replayed
+      Given a marked generator function
+      When the stream is consumed to the end and then requested again
+      Then the second request replays the same items without executing the function
+
+    Scenario: An abandoned or failed stream is not cached
+      Given a marked generator function
+      When the consumer stops early or the generator raises
+      Then nothing is saved and the next request executes the function again
 groups:
 - CACHE
 header: |
@@ -15,7 +35,7 @@ links:
 - ARCH001: njFV9W_NXjx3dMCDMAVXf0g99DYN8tKwPHU5nP1tFhA=
 normative: true
 ref: ''
-reviewed: DC740lK8-NK050YK1416mtcVZfCdMrBuqsoMZhC3s-8=
+reviewed: zNMx3yF5fMmzJlVCVLdqVQJIRjRMZAekibSVr_UWXW8=
 text: |
   ## インターフェース
 
@@ -41,32 +61,34 @@ text: |
   1. デコレータが対象関数をラップする
   2. 呼び出し時にキャッシュキーを生成する
   3. DBからキャッシュを検索する
-  4. **ヒット時**: デシリアライズして結果を返す（関数は実行しない）
-  5. **ミス時**: 関数を実行し、結果をシリアライズしてDB/Blobに保存する
+  4. **ヒット時**: デシリアライズし、戻り値アノテーションに従って型を復元して返す（関数は実行しない）
+  5. **ミス時**: 関数を実行し、結果をシリアライズして、そこから復元した値を返す。シリアライズ済みのデータを DB/Blob に保存する
 
   ### sync/async 自動判定
 
   - デコレーション時に `inspect.iscoroutinefunction(fn)` で判定する
   - sync関数 → `_execute_sync()` に委譲する同期ラッパーを返す
   - async関数 → `_execute_async()` に委譲する非同期ラッパーを返す
+  - ジェネレータ関数 / 非同期ジェネレータ関数 → ストリームとして扱うジェネレータラッパーを返す（後述）
 
   ## パラメータ詳細
 
   | パラメータ | デフォルト | 説明 |
   |---|---|---|
-  | `save_blob` | `None` | `None`: StoragePolicy に委譲、`True`: 強制Blob保存、`False`: DB内保存 |
+  | `save_blob` | `None` | `None`: StoragePolicy に委譲（既定のポリシーはサイズによる自動判定）、`True`: 強制Blob保存、`False`: DB内保存 |
   | `keygen` | `None` | キャッシュキー生成のカスタマイズ。引数やポリシーを指定可能 |
   | `input_key_fn` | `None` | （非推奨）`keygen` を使用すること |
   | `version` | `None` | バージョン文字列。変更するとキャッシュキーが変わり無効化される |
   | `content_type` | `None` | 戻り値のMIMEタイプ |
   | `serializer` | `None` | `None`: Spotのデフォルトを使用。関数単位でオーバーライド可能 |
   | `save_sync` | `None` | 保存処理を同期的に行うかどうか（`None`の場合はデフォルトに従う） |
-  | `retention` | `None` | キャッシュの保持ポリシー（`"30d"` などの文字列や期間オブジェクト等） |
+  | `retention` | `None` | キャッシュの保持期間（`"30d"` などの文字列や期間オブジェクト等）。`None` は LifecyclePolicy に従う（既定は無期限） |
   | `hooks` | `None` | 関数単位のフックリスト（実行前後やキャッシュヒット時に発火） |
+  | `wait` | — | （非推奨）`save_sync` の旧名。`DeprecationWarning` を出して `save_sync` として扱う。両方を指定した場合は `IncompatibleProviderError` |
 
   ## エラーハンドリング
 
-  - ジェネレータ関数（`isgeneratorfunction` または `isasyncgenfunction`）を渡した場合 → デコレーション時に `ConfigurationError` を送出する
+  - 未知のキーワード引数を渡した場合 → `TypeError` を送出する（綴りの誤りを黙って無視しない）
   - `cached_run` 利用時に引数として関数が一つも指定されなかった場合 → `ValidationError` を送出する
 
   ## エッジケース
@@ -77,3 +99,46 @@ text: |
   ## 設計判断
 
   ユーザーが既存の関数に最小限の変更（デコレータの追加のみ）で強力なキャッシュやレート制限機能を適用できるようにするため。関数のメタデータ保持や同期・非同期の透過的な切り替えにより、開発者体験を最大化する。
+
+  ## キーを生成できない呼び出し (ADR-055)
+
+  引数から安定したキャッシュキーを生成できない場合（`KeyGenerationError`）、その呼び出しは次のように扱う。
+
+  - **既定 (`strict_keys=False`)**: キャッシュの検索・保存・フック・Thundering Herd 制御を行わず、関数をそのまま実行して結果を返す。`CacheBypassWarning` を出し、同じ内容を WARNING でログ出力する。
+  - **`strict_keys=True` の Spot**: `KeyGenerationError` を呼び出し元へ送出する。関数は実行しない。
+
+  同期・非同期のどちらの関数でも同じ振る舞いとする。
+
+  ## 関数の識別 (ADR-056)
+
+  - 関数の識別子は `モジュール名.qualname` とする。関数の本体は識別子に含めない。
+  - `__name__` が `<lambda>` の関数に限り、本体のバイトコードの要約を `#<16桁の16進数>` として識別子に付加する。本体が同じ lambda は同じ識別子、本体が異なる lambda は異なる識別子になる。
+  - 同じコードオブジェクト・同じ `version` の関数が、異なるプリミティブ値（`None` / `bool` / `int` / `float` / `str` / `bytes`）を捕捉したクロージャとして複数回 `mark` された場合、デコレーション時に `AmbiguousFunctionIdentityWarning` を出す。プリミティブ以外（クライアント等のオブジェクト）の違いでは警告しない。
+
+  ## 引数の束縛 (ADR-059)
+
+  - `keygen` を指定しない場合も、引数を関数のシグネチャに束縛し、既定値を適用してからキーを生成する。`f(3)`・`f(x=3)`・既定値を明示した呼び出しは同じキーになる。
+  - 引数がシグネチャに合わない場合は、キャッシュ処理・フックを行わずに関数をそのまま呼び出す（Python 本来の `TypeError` が送出される）。
+  - シグネチャを取得できない関数（一部の C 実装の関数）では、渡された `args` / `kwargs` の形のままキーを生成する。
+
+  ## 戻り値の変換と復元 (ADR-059)
+
+  - **初回とヒット時の一致**: キャッシュミス時に呼び出し元へ返す値は、関数の戻り値そのものではなく、`復元(loads(dumps(戻り値)))` とする。キャッシュの有無によって、呼び出し元が受け取る値が変わってはならない。フックの `result` と Thundering Herd の待機者が受け取る値も同じ値とする。
+  - **復元先の型**: 関数の戻り値アノテーションから決定する。保存データにクラスの名前・場所を含めない。アノテーションが無い場合は、保存された形（dict / list）のまま返す。
+  - **対応するアノテーション**: pydantic v2 モデル、dataclass、`NamedTuple`、`Enum`、`tuple`（固定長・可変長）、`set` / `frozenset`、`list[T]` / `Sequence[T]`、`dict[K, V]` / `Mapping[K, V]`、`T | None`、`Annotated`、`NewType`。入れ子と自己参照を扱える。
+  - **曖昧な Union**: `None` 以外のメンバーが 2 つ以上あり、いずれかが復元を要する型である Union は復元しない（保存された形のまま返し、WARNING を 1 度だけ出す）。推測で片方の型に決めない。
+  - **ヒット時の復元失敗**: 保存データがアノテーションの型に合わない場合、WARNING を出してキャッシュミスとして扱い、関数を再実行する。
+  - **変換の失敗**: 戻り値をシリアライズできない場合、`save_sync=True` なら `SerializationError` を送出する。`save_sync=False` なら `on_save_error` に通知したうえで関数の戻り値をそのまま返し、保存しない。
+
+  ## ストリーミング (ADR-060)
+
+  ジェネレータ関数・非同期ジェネレータ関数（`inspect.isgeneratorfunction` / `isasyncgenfunction`）を `mark` した場合、ストリームとして扱う。
+
+  - **ミス時**: 元のジェネレータの要素を、その都度呼び出し元へ流しながら蓄積する。**最後まで正常に読み切られた場合にのみ**、要素のリストを 1 件のエントリとして保存する。
+  - **保存しない場合**: 例外で終了した場合、呼び出し元が途中で読むのをやめた場合（`close()` / `aclose()`）、非同期タスクがキャンセルされた場合。いずれの場合も元のジェネレータを確実に閉じる。
+  - **ヒット時**: 保存した要素を同じ順序で再生する。元の関数は実行しない。
+  - **要素の変換**: 各要素は、通常の戻り値と同じく保存形式を経由した値を流す。復元先の型は `Iterator[T]` / `Generator[T, ...]` / `AsyncIterator[T]` などの `T` から決定する。
+  - **フック**: `pre_execute` は開始時、`on_cache_hit` は再生の前、`on_cache_miss` は正常完了の後に呼ぶ。`result` は要素のリスト。途中で終わったストリームでは `on_cache_miss` を呼ばない。
+  - **Thundering Herd**: ストリームには適用しない（同時に来た同一の呼び出しは、それぞれ実行される）。
+  - **保存の失敗**: `save_sync=True` の場合、最後の要素を渡した後に例外を送出する。
+  - ラップ後の関数も、ジェネレータ関数（または非同期ジェネレータ関数）のままであること。`@spot.consume` はジェネレータ関数を透過的に扱い、最初の要素が要求された時点でトークンを消費する。

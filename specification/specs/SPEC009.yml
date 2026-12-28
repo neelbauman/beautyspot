@@ -15,7 +15,7 @@ links:
 - ARCH004: gR_7wx5EpD_LA3s4JJTJmD1-WOKDjlo563zos3pn-aE=
 normative: true
 ref: ''
-reviewed: qkS6djfOTch4aBtnn67KfkOGczgqXJIXZ5dBabRata4=
+reviewed: _L0gDCITYyxmZKKV743FdcKOqRLjdKPxx6z8WvKxgzA=
 text: |
   ## インターフェース
 
@@ -56,3 +56,8 @@ text: |
   ## 設計判断
 
   大きなキャッシュデータ（モデルの重み等）をローカルファイルシステムに安全かつ効率的に保存・読み込みするための具体的なインターフェースとファイル管理手法を定義するため。
+
+  ## ワークスペースの初期化
+
+  - 保存先ディレクトリが存在しない場合は作成し、その中に内容が `*` の `.gitignore` を置く。
+  - **保存先ディレクトリがすでに存在していた場合は `.gitignore` を書き込まない。** 利用者の既存ディレクトリにある無関係なファイルを Git の管理対象から外さないため（ADR-046 の補足）。

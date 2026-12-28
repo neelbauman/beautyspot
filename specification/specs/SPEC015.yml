@@ -15,7 +15,7 @@ links:
 - ARCH006: NQNGQUULw16h1cxj2M5I4pgAr3bNlRze6AMKu_rdo0s=
 normative: true
 ref: ''
-reviewed: 0s5kYMU5QTPuIbKAE6o1iWjJlsTG1-UXdDJ0Ib3GkbY=
+reviewed: XDZ-BkXygrUpuSUAUawvaKqosaj02TaSlUsjfZq_ipY=
 text: |
   ## インターフェース
 
@@ -55,3 +55,14 @@ text: |
   ## 設計判断
 
   スクリプトの終了時や、確実にキャッシュを永続化してから次の処理に進みたいケース（バッチ処理等）において、バックグラウンドの非同期保存タスクの完了を待機し、データロストを防ぐ制御手段を提供するため。
+
+  ## 完了の可視化
+
+  - `with spot:` の終了時に `flush` が制限時間内に完了しなかった場合、未保存のデータが残っている可能性があることを WARNING でログ出力する（例外は送出しない）。
+  - ライブラリのロガーには `NullHandler` を付けない。ロギング未設定のアプリケーションでも、保存の失敗などの WARNING / ERROR が標準エラーに表示されること。
+
+  ## シャットダウンとリソースの所有権 (ADR-050)
+
+  - `shutdown(save_sync=True)`: `save_sync=True` なら保留中の保存の完了を待ってから停止する。旧引数 `wait` は非推奨の別名として受け付ける。
+  - Spot が**自分で生成した** DB（ファクトリが既定の `SQLiteTaskDB` を作成した場合）は、`shutdown()` で一緒に停止する。`shutdown()` を呼ばずに Spot が破棄された場合も、ファイナライザにより停止する（ライタースレッドを残さない）。
+  - `db=` / `cache=` で**注入された** DB は停止しない。ライフサイクルは注入した側の責務とする。
