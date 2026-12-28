@@ -21,9 +21,9 @@
 
 データのサイズや性質に応じて、外部ストレージ（Blob）に保存するか、データベース内に直接保存するかを動的に決定するためのポリシーです。`Spot` の初期化時に `storage_policy` として指定できます。
 
-* **`ThresholdStoragePolicy(threshold_bytes)`**: 指定したバイト数（デフォルトは1MB等）を超えるデータのみを外部ストレージに保存し、小さなデータはDB内に直接保存します。
-* **`AlwaysBlobPolicy()`**: データのサイズに関わらず、すべてのデータを外部ストレージに保存します（デフォルトの動作）。
-* **`WarningOnlyPolicy(threshold_bytes)`**: 基本的にDB内に保存しますが、指定サイズを超えた場合に警告（Warning）を出力します。
+* **`ThresholdStoragePolicy(threshold)`**: 指定したバイト数を超えるデータのみを外部ストレージに保存し、小さなデータはDB内に直接保存します。**既定の動作です**（しきい値は `bs.Spot(blob_threshold=...)`、既定 1 MiB）。
+* **`AlwaysBlobPolicy()`**: データのサイズに関わらず、すべてのデータを外部ストレージに保存します（`save_blob=True` を指定した場合）。
+* **`WarningOnlyPolicy(warning_threshold)`**: （`save_blob=False` を指定した場合）DB内に保存しますが、指定サイズを超えた場合に警告（Warning）を出力します。
 
 ## 標準実装
 
@@ -67,20 +67,17 @@ s3_store = S3Storage("s3://my-bucket/cache", s3_opts={"region_name": "ap-northea
 ### Spot への注入
 
 ```python
-from beautyspot import Spot
+import beautyspot as bs
 from beautyspot.storage import create_storage
 
-# ファクトリ関数を使用してストレージを準備
+# ファクトリ関数を使用してストレージを準備（"s3://..." なら S3Storage が作られます）
 storage = create_storage("./.beautyspot/blobs")
 
-spot = Spot(
-    name="my_app",
-    db=db,
-    serializer=serializer,
-    storage=storage,
-    default_save_blob=True  # デフォルトですべてのタスクを外部ストレージに保存
+spot = bs.Spot(
+    "my_app",
+    storage_backend=storage,
+    save_blob=True,   # すべての結果を外部ストレージに保存（省略時はサイズで自動判定）
 )
-
 ```
 
 ## 例外

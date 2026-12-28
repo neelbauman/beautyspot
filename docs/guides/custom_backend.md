@@ -1,50 +1,86 @@
-# 🛠️ Custom Database Backend Guide
+# 保存先や部品の差し替え（上級者向け）
 
-`beautyspot` はデフォルトで SQLite を使用しますが、大規模な分散処理や、クラウドネイティブな環境（Kubernetesなど）で動作させる場合、PostgreSQL や MySQL、あるいは DynamoDB といった外部データベースを利用したくなるでしょう。
+!!! note "ほとんどの場合、このページは必要ありません"
+    `bs.Spot("my_app")` だけで、SQLite とローカルディスクを使った永続キャッシュが動きます。
+    このページは、保存先を変えたい場合や、独自のバックエンドを実装したい場合のためのものです。
 
-v1.0.0 から導入された **Dependency Injection (DI)** 機構を利用することで、ライブラリのコードを変更することなく、バックエンドを自由に差し替えることができます。
+`beautyspot` の内部は、差し替え可能な部品で構成されています。`bs.Spot(...)` の引数に渡すと、既定の部品の代わりに使われます。
 
-## 1. The Interface: `TaskDBBase`
+| 引数 | 役割 | 既定 |
+|---|---|---|
+| `db` | 結果のメタデータと、小さな結果の保存 | `SQLiteTaskDB(".beautyspot/<name>.db")` |
+| `storage_backend` | 大きな結果（blob）の保存 | `LocalStorage(".beautyspot/blobs/<name>")` |
+| `serializer` | 戻り値とバイト列の変換 | `MsgpackSerializer()` |
+| `limiter` | 回数制限 | `Gcra(tokens_per_minute=...)` |
+| `storage_policy` | 結果を DB と blob のどちらに保存するかの判定 | サイズで自動判定（1 MiB） |
+| `lifecycle_policy` | 保持期間の決定 | 無期限 |
 
-カスタムバックエンドを作成するには、`beautyspot.db.TaskDBBase` 抽象基底クラス（Abstract Base Class）を継承し、以下のメソッドを実装する必要があります。
-
-::: beautyspot.db.TaskDBBase
-    options:
-        show_root_heading: false
-        show_source: true
-
-### 実装の要件 (Contract)
-
-* **Thread Safety**: `Spot` はマルチスレッドで動作する可能性があります。データベースアダプタはスレッドセーフである必要があります。
-* **Schema Initialization**: `init_schema()` は `Spot` 初期化時に毎回呼ばれます。「テーブルがなければ作成する（IF NOT EXISTS）」ように実装してください。
-* **Idempotency**: `save()` は同じキーで何度も呼ばれる可能性があります。`INSERT OR REPLACE` (Upsert) の挙動を実装してください。
-* **Function Identity**: `func_identifier` (完全修飾名) が渡された場合は保存し、未指定なら `func_name` にフォールバックしてください。同名関数の衝突回避に使われます。
-
-## 2. Implementation Example
-
-ここでは例として、開発やテストに便利な「インメモリデータベース（辞書ベース）」の実装を示します。
-本番環境で PostgreSQL 等を使用する場合も、基本的な構造は同じです。
+## 保存先のパスを変える
 
 ```python
-from typing import Any, Dict, Optional
-from datetime import datetime
-import pandas as pd
-from beautyspot.db import TaskDBBase
+import beautyspot as bs
 
-class MemoryTaskDB(TaskDBBase):
-    """
-    オンメモリで動作する揮発性のバックエンド。
-    テストや、永続化が不要な一時的なスクリプトに最適です。
-    """
+db = bs.SQLiteTaskDB("/var/cache/my_app/cache.db")
+spot = bs.Spot(
+    "my_app",
+    db=db,
+    storage_backend=bs.LocalStorage("/var/cache/my_app/blobs"),
+)
+```
+
+!!! warning "渡した部品は、自分で片付けます"
+    `db=` で渡した DB は、`spot.shutdown()` では停止しません（複数の Spot で 1 つの DB を共有できるようにするためです）。
+    不要になったら `db.shutdown()` を呼んでください。`bs.Spot("my_app")` が内部で作成した DB は、`spot.shutdown()` で一緒に停止します。
+
+## 大きな結果を S3 に保存する
+
+```bash
+pip install "beautyspot[s3]"
+```
+
+```python
+import beautyspot as bs
+from beautyspot.storage import S3Storage
+
+spot = bs.Spot(
+    "my_app",
+    storage_backend=S3Storage("s3://my-bucket/beautyspot/my_app"),
+)
+```
+
+* メタデータと小さな結果（1 MiB 以下）は、引き続きローカルの SQLite に保存されます。すべての結果を S3 に置きたい場合は `save_blob=True` を指定します。
+* `S3Storage` の第 2 引数（`s3_opts`）は、`boto3.client("s3", ...)` にそのまま渡されます。S3 互換のストレージを使う場合は `endpoint_url` などを指定します（[Cloud Storage](../cookbooks/cloud_storage.md)）。
+* 認証情報は、boto3 の標準的な方法（環境変数、設定ファイル、IAM ロール）で解決されます。
+
+## 独自の DB バックエンドを実装する
+
+`bs.TaskDBBase` を継承し、4 つのメソッドを実装します。次の例は、メモリ上に保存する DB です（テストや、永続化が不要なスクリプト向け）。
+
+```python
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import beautyspot as bs
+
+
+class MemoryTaskDB(bs.TaskDBBase):
+    """メモリ上に保存する DB。プロセスが終了すると内容は失われます。"""
+
     def __init__(self):
-        self._storage: Dict[str, Dict[str, Any]] = {}
+        self._rows: dict[str, dict[str, Any]] = {}
 
     def init_schema(self):
-        # メモリ上の辞書なのでスキーマ作成は不要
-        pass
+        pass  # 準備するものは無い
 
-    def get(self, cache_key: str, *, include_expired: bool = False) -> Optional[Dict[str, Any]]:
-        return self._storage.get(cache_key)
+    def get(self, cache_key: str, *, include_expired: bool = False):
+        row = self._rows.get(cache_key)
+        if row is None:
+            return None
+        expires_at = row["expires_at"]
+        if not include_expired and expires_at is not None:
+            if expires_at <= datetime.now(timezone.utc):
+                return None  # 期限切れは「無い」ものとして扱う
+        return row
 
     def save(
         self,
@@ -59,8 +95,8 @@ class MemoryTaskDB(TaskDBBase):
         result_data: Optional[bytes] = None,
         expires_at: Optional[datetime] = None,
     ):
-        # 辞書に保存（Upsert）
-        self._storage[cache_key] = {
+        # 同じキーで何度呼ばれても、上書きするだけ (Upsert)
+        self._rows[cache_key] = {
             "func_name": func_name,
             "func_identifier": func_identifier or func_name,
             "input_id": input_id,
@@ -70,48 +106,59 @@ class MemoryTaskDB(TaskDBBase):
             "result_value": result_value,
             "result_data": result_data,
             "expires_at": expires_at,
-            "updated_at": pd.Timestamp.now() # 履歴用
         }
 
-    def get_history(self, limit: int = 1000) -> pd.DataFrame:
-        if not self._storage:
-            return pd.DataFrame()
-        
-        # 辞書からDataFrameを作成
-        df = pd.DataFrame(list(self._storage.values()))
-        df["cache_key"] = list(self._storage.keys())
-        return df.sort_values("updated_at", ascending=False).head(limit)
-
+    def delete(self, cache_key: str) -> bool:
+        return self._rows.pop(cache_key, None) is not None
 ```
-
-## 3. Injection (How to use)
-
-作成したカスタムクラスのインスタンスを、`Spot` の `db` 引数に渡すだけです。
 
 ```python
-import beautyspot as bs
-
-# 1. カスタムDBをインスタンス化
-my_memory_db = MemoryTaskDB()
-
-# 2. Spotに注入 (パス文字列ではなく、インスタンスを渡す)
-spot = bs.Spot("memory_app", db=my_memory_db)
+spot = bs.Spot("memory_app", db=MemoryTaskDB())
 
 @spot.mark
-def calc(x):
+def double(x: int) -> int:
     return x * 2
 
-# この結果は SQLite ファイルではなく、メモリ上に保存されます
-print(calc(10)) 
-
+double(10)   # 実行される
+double(10)   # メモリ上のキャッシュから返る
 ```
 
-## 4. Advanced: Using PostgreSQL / MySQL
+### 実装の要件
 
-RDBMS を使用する場合は、`sqlalchemy` や `psycopg2` を使用して `TaskDBBase` を実装します。
-`src/beautyspot/db.py` 内の `SQLiteTaskDB` の実装が参考になります。
+* **スレッドセーフであること。** `save_sync=False` や非同期関数では、複数のスレッドから呼ばれます。
+* **`init_schema()` は何度呼ばれてもよいこと。** Spot を作成するたびに呼ばれます。
+* **`save()` は上書きであること。** 同じキーで複数回呼ばれることがあります。
+* **`get()` は期限切れを返さないこと。** `include_expired=False` のとき、`expires_at` を過ぎた行は `None` を返します。
+* **`func_identifier` を保存すること。** 関数の完全修飾名です。同名の関数を区別するために使われます。
 
-特に以下の点に注意してください：
+### メンテナンス機能（任意）
 
-* **接続管理**: `save` や `get` のたびに接続を開くか、コネクションプールを使用するかを適切に設計してください。
-* **JSONシリアライズ**: `beautyspot` は結果を JSON 文字列として渡します。DB側には `TEXT` 型または `JSONB` 型のカラムを用意してください。
+CLI や `gc` に対応させる場合は、`delete_expired`、`prune`、`delete_all`、`get_blob_refs`、`get_keys_start_with` などを実装します。`TaskDBBase` には何もしない既定の実装があるため、必要なものだけ上書きすれば十分です。`SQLiteTaskDB`（`src/beautyspot/db.py`）の実装が参考になります。
+
+## 独自のストレージバックエンドを実装する
+
+`bs.BlobStorageBase` を継承し、次のメソッドを実装します。
+
+| メソッド | 役割 |
+|---|---|
+| `save(key, data) -> str` | データを保存し、場所を表す文字列を返す |
+| `load(location) -> bytes` | `save` が返した場所から読み出す |
+| `delete(location)` | 削除する（存在しなくてもエラーにしない） |
+| `list_keys()` | 保存されているすべての場所を列挙する（`gc` で使用） |
+| `get_mtime(location) -> float` | 最終更新時刻を返す（`gc` が、書き込み中のファイルを消さないために使用） |
+
+!!! danger "`list_keys()` は、自分が保存したものだけを返してください"
+    `gc` は、`list_keys()` が返したもののうち、DB から参照されていないものを削除します。
+    他の用途のファイルが混ざる場所（共有のバケットなど）では、専用のプレフィックスに限定して列挙してください。
+
+## リミッターを差し替える
+
+`consume(cost)` と `consume_async(cost)` を持つオブジェクトを `limiter=` に渡します。複数のプロセスで上限を共有したい場合（Redis を使うなど）は、ここで独自の実装を注入します。
+
+```python
+class MyLimiter:
+    def consume(self, cost: int) -> None: ...
+    async def consume_async(self, cost: int) -> None: ...
+
+spot = bs.Spot("my_app", limiter=MyLimiter())
+```

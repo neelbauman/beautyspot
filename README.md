@@ -4,13 +4,29 @@
 
 * [公式ドキュメント](https://neelbauman.github.io/beautyspot/)
 * [PyPI](https://pypi.org/project/beautyspot/)
-* [ライセンス](https://opensource.org/licenses/MIT)
+* [設計判断とその理由](docs/design_decisions.md)
+* [変更履歴](CHANGELOG.md)
 
 ---
 
-`beautyspot` は、Python 関数の実行結果を透過的にキャッシュし、複雑なデータパイプラインや実験の再実行を高速化するための OSS ライブラリです。
+`beautyspot` は、**LLM や外部 API のように「お金と時間がかかり、回数制限のある」関数呼び出し**のための、永続キャッシュ兼レート制限ライブラリです。
 
-生成AIの呼び出しや重い計算処理を行う際、API制限の管理、データの永続化、エラーからのリカバリなどを自前で実装するのは大変です。`beautyspot` は、あなたの関数の「黒子（くろこ）」として振る舞い、これらのインフラ制御をすべて引き受けます。あなたは「純粋なロジック」を書くことだけに集中できます。
+デコレータを 1 つ付けるだけで、結果をディスク（SQLite）に保存します。プロセスを再起動しても、バッチが途中で落ちても、同じ呼び出しを二度実行しません。
+
+```python
+import beautyspot as bs
+
+spot = bs.Spot("my_app")
+
+@spot.mark
+def ask_llm(prompt: str) -> str:
+    return "AI response for: " + prompt   # ここに課金される API 呼び出しを書く
+
+ask_llm("hello")   # 実行される
+ask_llm("hello")   # キャッシュから返る（API は呼ばれない）
+```
+
+設定は要りません。保存先は `./.beautyspot/`、結果は期限なしで保持されます。
 
 ## 📦 Installation
 
@@ -20,118 +36,217 @@ uv add beautyspot
 pip install beautyspot
 ```
 
-## ✨ Key Features
+Python 3.12 以上が必要です。
 
-* **Non-blocking Caching**: キャッシュの保存処理をバックグラウンドスレッドにオフロードし、メインの関数の応答速度（レイテンシ）を劇的に向上させます。
-* **Dependency Injection (DI)**: DB（SQLite/Redis等）、ストレージ（Local/S3等）、シリアライザを自由に入れ替え可能な柔軟なアーキテクチャ。
-* **Smart Lifecycle Management**: `with` ブロック（コンテキストマネージャ）を使用することで、バックグラウンドの保存タスクの完了を確実に同期し、データロストを防ぎます。
-* **Rate Limiting (GCRA)**: APIコールなどの実行頻度を、厳密なトークンバケットアルゴリズムで制御します。
-* **Extensible Hooks**: 実行前、キャッシュヒットやミス時に介入できるクラスベースのフックシステム。関数のロジックを汚すことなく、LLMのトークン消費量や実行時間の計測メトリクスを収集できます。
-* **Automated Garbage Collection**: 確率的エビクション（Probabilistic Auto-Eviction）により、メインスレッドのレイテンシを一切犠牲にすることなく、ストレージの肥大化を自動的に防ぎます。
+| extras | 追加される機能 |
+|---|---|
+| `beautyspot[s3]` | S3 への結果保存 |
+| `beautyspot[dashboard]` | ブラウザで見るダッシュボード（`beautyspot ui`） |
 
-## 🚀 Quick Start
+## 🚀 できること
 
-v2.0 からは `Spot` インスタンスに依存コンポーネントを注入して使用する設計になりました。
+### SDK の応答をそのままキャッシュする
+
+LLM の SDK が返すオブジェクト（pydantic モデル）や dataclass は、**型登録なしで**保存できます。戻り値の型アノテーションを書いておけば、キャッシュからも同じ型で返ります。
+
+```python
+from dataclasses import dataclass
+import beautyspot as bs
+
+spot = bs.Spot("typed_example")
+
+@dataclass
+class Answer:
+    text: str
+    tokens: int
+
+@spot.mark
+def ask(prompt: str) -> Answer:          # 戻り値の型を書く
+    return Answer(text=f"re: {prompt}", tokens=42)
+
+first = ask("hi")    # 実行される
+second = ask("hi")   # キャッシュから。Answer として復元される
+
+assert isinstance(second, Answer)
+assert first == second
+```
+
+pydantic モデルも同じように動きます（`def ask(prompt: str) -> ChatCompletion:`）。
+
+### ストリーミングをキャッシュする
+
+ジェネレータ関数もそのまま `mark` できます。初回は**流しながら**蓄積し、最後まで読み切られたら保存します。2 回目以降は保存した内容を再生します。
+
+```python
+from typing import Iterator
+import beautyspot as bs
+
+spot = bs.Spot("stream_example")
+
+@spot.mark
+def stream(prompt: str) -> Iterator[str]:
+    for token in ["Hello", ", ", "world"]:   # 実際は SDK のストリームを回す
+        yield token
+
+assert "".join(stream("hi")) == "Hello, world"   # 実行しながら流れる
+assert "".join(stream("hi")) == "Hello, world"   # キャッシュから再生
+```
+
+途中で止まったストリーム（エラー、`break`、キャンセル）は保存されません。`async def` のジェネレータにも対応しています。
+
+### 回数制限を守る
 
 ```python
 import beautyspot as bs
 
-# 1. Spot の初期化
-# default_wait=False を指定すると、保存を待たずに即座に結果を返します
-spot = bs.Spot(
-    name="my_app",
-    default_wait=False
-)
+spot = bs.Spot("limited_example", tokens_per_minute=600)
 
-# 2. タスクの登録（Marking）
-@spot.mark(version="v1")
-def heavy_computation(x: int):
-    # 重い処理やAPIコール...
-    return x * 10
+@spot.mark                 # 外側: キャッシュ
+@spot.consume(cost=1)      # 内側: 実際に実行されるときだけ消費する
+def call_api(query: str) -> str:
+    return query.upper()
 
-# 3. 実行と同期
+call_api("a")   # 1 トークン消費して実行
+call_api("a")   # キャッシュヒット。消費しない
+```
+
+### 応答を待たせずに保存する
+
+Web アプリなどで応答時間を優先したいときは、保存をバックグラウンドに回せます。`with spot:` を抜けるとき、未完了の保存が終わるのを待ちます。
+
+```python
+import beautyspot as bs
+
+spot = bs.Spot("background_example", save_sync=False)
+
+@spot.mark
+def summarize(text: str) -> str:
+    return text[:10]
+
 with spot:
-    # 1回目の呼び出し（実際に実行され、裏でキャッシュが保存される）
-    result1 = heavy_computation(5) 
-    
-    # 2回目の呼び出し（キャッシュから即座に返却される）
-    result2 = heavy_computation(5)
-    
-    # ブロックを抜ける際、未完了のバックグラウンド保存タスクが完了するのを待機（Flush）します
-
-
+    summarize("long document ...")   # 結果はすぐ返り、保存は裏で行われる
+# ここに到達した時点で、保存は完了しています
 ```
 
-## 🔌 Advanced: Tracking LLM Tokens with Hooks
+### 期限を付ける
 
-LLMアプリにおいて、キャッシュでどれだけのトークンを節約できたかを知ることは重要です。フックシステムを使えば、簡単に計測できます。
-
-```python
-from beautyspot.hooks import HookBase
-
-class TokenTracker(HookBase):
-    def __init__(self):
-        self.saved_tokens = 0
-
-    def on_cache_hit(self, context):
-        # キャッシュヒット時に節約できたトークン（文字数）をカウント
-        self.saved_tokens += len(context.result)
-        print(f"Total saved: {self.saved_tokens} tokens")
-
-@spot.mark(hooks=[TokenTracker()])
-def call_llm(prompt: str):
-    return "AI response..."
-
-
-```
-
-## 🛠 Maintenance Service & Auto Eviction
-
-キャッシュの削除やクリーンアップは、手動で行うことも、バックグラウンドで自動化することも可能です。
+既定では無期限に保持します。鮮度が必要なものにだけ期限を付けます。
 
 ```python
 import beautyspot as bs
-from beautyspot.maintenance import MaintenanceService
 
-# 1. 自動エビクション (Spot初期化時に 1% の確率で自動掃除を設定)
-spot = bs.Spot("my_app", eviction_rate=0.01)
+spot = bs.Spot("retention_example")
 
-# 2. 手動メンテナンス (バッチスクリプト等で明示的に実行する場合)
-admin = MaintenanceService(spot.db, spot.storage, spot.serializer)
-# 期限切れデータや孤立したファイルを一括削除
-deleted_db, deleted_blob = admin.clean_garbage()
-
-# 古いキャッシュや特定のキーを個別に削除
-admin.delete_task(cache_key="...")
-
+@spot.mark(retention="1h")
+def fetch_price(symbol: str) -> float:
+    return 123.4
 ```
 
-## ⚠️ Migration Guide (v1.x -> v2.0)
+## 🔑 覚えておくこと
 
-v2.0 は破壊的変更を含むメジャーアップデートです。
+`beautyspot` を使ううえで知っておくべきことは、次の 3 つです。
 
-* **`Project` -> `Spot**`: クラス名が変更されました。
-* **`@task` -> `@mark**`: デコレータ名が変更されました。
-* **`run()` メソッドの廃止**: 今後は `@mark` または `cached_run()` を使用してください。
+**1. ロジックを変えたら `version` を上げる**
 
-## 🗺️ What's Next? (Roadmap)
+キャッシュのキーは「関数名」「`version`」「引数の内容」で決まります。**関数の中身を書き換えても、キャッシュは無効になりません**（コメントの修正やリファクタリングのたびに、課金済みの結果を捨てないためです）。プロンプトやモデルを変えて結果が変わるときは、`version` を上げてください。
 
-現在、`beautyspot` の開発チームは以下の課題と機能拡張に取り組んでいます。コントリビューションも大歓迎です！
+```python
+import beautyspot as bs
 
-1. **Declarative Configuration**:
-`Spot.from_profile("local-dev")` のように、`beautyspot.yml` 等を用いたインフラ設定の宣言的な注入。
-2. **Smart Content Negotiation**:
-`@spot.mark(content_type="dataframe")` のように宣言するだけで、Pandas/Polars等の最適なシリアライザ（Parquet等）を自動選択する仕組み。
-3. **Cache Tagging**:
-タグベースでのキャッシュのグルーピングと一括無効化 (`spot.invalidate(tags=["experiment_A"])`)。
-4. **Soft Dependency Strategy**:
-PandasやNumPyなどのデータサイエンスライブラリのサポートを、コアの依存関係を増やさない「オプショナルな拡張機能 (`pip install beautyspot[data]`)」として提供するアーキテクチャの導入。
+spot = bs.Spot("version_example")
 
-## 📖 Documentation
+@spot.mark(version="2026-01-prompt-v2")
+def classify(text: str) -> str:
+    return "positive"
+```
 
-詳細なガイド、アーキテクチャの哲学、APIリファレンスについては、[公式ドキュメント](https://neelbauman.github.io/beautyspot/) を参照してください。
+**2. 結果に影響しない引数は、キーから外す**
+
+API クライアントやロガーのように、内容を識別できず、結果にも影響しない引数は除外します。
+
+```python
+import threading
+import beautyspot as bs
+
+spot = bs.Spot("ignore_example")
+
+@spot.mark(keygen=bs.KeyGen.ignore("client"))
+def ask(prompt: str, client) -> str:
+    return prompt[::-1]
+
+ask("abc", threading.Lock())   # client はキーに含まれない
+ask("abc", threading.Lock())   # キャッシュヒット
+```
+
+除外し忘れても、誤った結果が返ることはありません。その呼び出しはキャッシュされずに実行され、`CacheBypassWarning` が対処方法を表示します。
+
+**3. 初回も 2 回目以降も、同じ値が返る**
+
+呼び出し元が受け取るのは、常に「保存した形式から復元した値」です。型アノテーションが無い関数がタプルや dataclass を返すと、初回からリストや dict になります。1 回目は動いて 2 回目に壊れる、ということがありません。
+
+## 🛡️ 何を約束するライブラリか
+
+キャッシュは「速いが、たまに間違った結果を返す」のでは使えません。`beautyspot` は次の点を、速度より優先します。
+
+1. **誤った結果を返さない** — 引数からキーを確実に作れないときは、推測せずにキャッシュを諦めます。
+2. **キャッシュを読んでもコードは実行されない** — 保存形式に pickle を使いません。キャッシュファイルを共有しても、S3 に置いても、読み込みが攻撃の入口になりません。
+3. **保存の失敗を隠さない** — 既定では保存の完了を待ち、失敗すれば例外になります。バックグラウンド保存でも、失敗はログとコールバックで通知されます。
+
+理由と、採用しなかった代替案は [設計判断とその理由](docs/design_decisions.md) にまとめています。
+
+## 🧰 CLI
+
+```bash
+beautyspot list  .beautyspot/my_app.db    # 保存されている結果の一覧
+beautyspot show  .beautyspot/my_app.db <cache_key>
+beautyspot stats .beautyspot/my_app.db
+beautyspot clear .beautyspot/my_app.db --func ask_llm   # 特定の関数の結果を削除
+beautyspot gc                              # 期限切れと孤立ファイルの掃除
+```
+
+## 🤖 コーディングエージェントと使う
+
+Claude Code などのコーディングエージェント向けに、`beautyspot` の使い方をまとめたスキルを同梱しています。
+
+```bash
+beautyspot skill install      # ./.claude/skills/beautyspot/ にインストール
+```
+
+Claude Code のプラグインとして追加することもできます。
+
+```text
+/plugin install beautyspot --marketplace neelbauman/beautyspot
+```
+
+詳しくは [Coding Agent との連携](docs/guides/agent_skill.md) を参照してください。
+
+## 🔒 セキュリティ上の注意
+
+* キャッシュは**平文で**保存されます。API の応答に個人情報や秘密が含まれる場合は、保存先のアクセス権で保護してください。
+* 既定の保存先 `.beautyspot/` には、作成時に `.gitignore` を置きます。保存先を変えた場合は、キャッシュをコミットしないよう注意してください。
+* `beautyspot ui` のダッシュボードには認証がありません。既定では `localhost` でのみ待ち受けます。
+
+## 🚫 やらないこと
+
+* **分散キャッシュ・分散ロック** — 重複実行の抑止は同一プロセス内に限られます。
+* **関数本体の変更検知** — `version` で明示的に管理します。
+* **ワークフローエンジン / ジョブキュー** — 関数を呼び出したその場で仕事をします。
+
+背景は [The Philosophy of beautyspot](docs/philosophy.md) を参照してください。
+
+## ⚠️ アップグレード
+
+次のメジャーバージョンでは、キャッシュキーの作り方が変わるため、**既存のキャッシュは引き継がれません**（初回は再実行されます）。その他の変更点は [CHANGELOG](CHANGELOG.md) を参照してください。
+
+## 📖 さらに詳しく
+
+* [Getting Started](docs/guides/usage_patterns.md)
+* [キャッシュキーの仕組み](docs/guides/caching.md)
+* [戻り値の保存と復元](docs/guides/serialization.md)
+* [ストリーミング](docs/guides/streaming.md)
+* [LLM アプリケーションのレシピ](docs/cookbooks/llm_apps.md)
+* [保存先や部品の差し替え（上級者向け）](docs/guides/custom_backend.md)
 
 ## 📄 License
 
-This project is licensed under the MIT License。
-
+MIT License. [LICENSE](LICENSE) を参照してください。

@@ -1,168 +1,212 @@
-# Usage Patterns
+# Getting Started
 
-`beautyspot` は、関数のキャッシュ化を「いつ」行いたいか、また「どのように」実行したいかに応じて、柔軟な実行パターンを提供します。
+5 分で `beautyspot` の基本を一通り確認します。
 
-## 1. Definition Time (`@spot.mark`)
-
-**「この関数は常にキャッシュされるべきである」** という設計の場合に使用します。
-主にアプリケーションのコアロジックや、データパイプラインの定義に適しています。
+## 1. Spot を作り、関数に印を付ける
 
 ```python
 import beautyspot as bs
 
-# 1. Spot（実行コンテキスト）を定義
 spot = bs.Spot("my_app")
 
-# 2. 関数定義時にデコレータを付与
 @spot.mark
-def heavy_analysis(data):
-    # ... 重い計算 ...
-    return result
+def ask_llm(prompt: str) -> str:
+    return call_expensive_api(prompt)
 
-# 3. 呼び出すだけでキャッシュ機能が働く
-result = heavy_analysis(input_data)
-
+ask_llm("hello")   # 実行される
+ask_llm("hello")   # キャッシュから返る
 ```
 
-### 特徴
+* **Spot** は「保存先」と「回数制限」をまとめたものです。`bs.Spot("my_app")` は、実行時のカレントディレクトリに `.beautyspot/my_app.db` を作ります。
+* **mark** は「この関数の結果を保存する」という印です。同じ引数での 2 回目以降の呼び出しは、関数を実行せずに保存済みの結果を返します。プロセスを再起動しても同じです。
 
-* **Persistent:** 関数が定義されている間、常にキャッシュ機構が有効になります。
-* **Simple:** 呼び出し側のコードを変更する必要がありません。
-
----
-
-## 2. Execution Time (`with spot.cached_run`)
-
-既存の関数やサードパーティ製ライブラリの関数を、**特定のスコープ内でのみ**キャッシュ化して実行します。
-v2.0 から推奨される、柔軟かつモダンな実行パターンです。
-
-### 基本的な使い方 (Single Function)
-
-`with` ブロック内でのみ、渡した関数が「キャッシュ機能付き」のラッパーに置き換わります。
+`async def` の関数にも、同じように使えます。
 
 ```python
-from external_lib import simulation
-import beautyspot as bs
-
-spot = bs.Spot("experiment")
-
-# 単一の関数を渡すと、そのままラッパーが返ってきます
-with spot.cached_run(simulation, version="test-v1") as sim:
-    # IDEの型補完や静的解析も機能します
-    results = [sim(x) for x in range(10)]
-
+@spot.mark
+async def ask_llm_async(prompt: str) -> str:
+    return await client.ask(prompt)
 ```
 
----
+!!! note "`.beautyspot/` について"
+    `beautyspot` が新しく作成したディレクトリには、キャッシュを誤ってコミットしないよう `.gitignore` が置かれます。
+    キャッシュは平文で保存されるため、API の応答に秘密や個人情報が含まれる場合は、保存先のアクセス権で保護してください。
 
-## 2.1 Function Identity (完全修飾名と衝突回避)
+## 2. ロジックを変えたら `version` を上げる
 
-同名の関数が別モジュールや別クラスに存在する場合、**短い関数名 (`func_name`) だけでは衝突**します。  
-`beautyspot` は内部で **完全修飾名 (`module.qualname`)** を保存し、保持期間や `--func` フィルタなどで優先的に使用します。
-
-### 例: 同名関数が2つあるケース
+キャッシュのキーは「関数名」「`version`」「引数の内容」で決まります。**関数の中身を書き換えても、キャッシュは無効になりません。**
+プロンプトやモデルを変えて結果が変わるときは、`version` を上げます。
 
 ```python
-# package_a/tasks.py
-def preprocess(x):
-    return x * 2
-
-# package_b/tasks.py
-def preprocess(x):
-    return x + 1
+@spot.mark(version="2026-01-prompt-v2")
+def classify(text: str) -> str:
+    ...
 ```
+
+理由と仕組みは [キャッシュキーの仕組み](caching.md) を参照してください。
+
+## 3. 型を書けば、型付きで返る
+
+SDK が返す pydantic モデルや、自作の dataclass は、型登録なしで保存できます。
+戻り値の型アノテーションを書いておけば、キャッシュからも同じ型で返ります。
 
 ```python
-import beautyspot as bs
-from package_a.tasks import preprocess as preprocess_a
-from package_b.tasks import preprocess as preprocess_b
+from pydantic import BaseModel
 
-spot = bs.Spot("my_app")
+class Answer(BaseModel):
+    text: str
+    tokens: int
 
-with spot.cached_run(preprocess_a) as run_a:
-    run_a(10)
+@spot.mark
+def ask(prompt: str) -> Answer:
+    return Answer(text="...", tokens=42)
 
-with spot.cached_run(preprocess_b) as run_b:
-    run_b(10)
+ask("hi")   # Answer が返る（初回）
+ask("hi")   # Answer が返る（キャッシュから復元）
 ```
 
-このとき、DBに保存される `func_identifier` は以下のようになります。
+対応している型と、アノテーションが無い場合の動作は [戻り値の保存と復元](serialization.md) を参照してください。
 
-* `package_a.tasks.preprocess`
-* `package_b.tasks.preprocess`
+## 4. ストリーミング
 
-### CLIフィルタでの指定
+ジェネレータ関数もそのまま `mark` できます。初回は流しながら蓄積し、最後まで読み切られたら保存します。
+
+```python
+from typing import Iterator
+
+@spot.mark
+def stream(prompt: str) -> Iterator[str]:
+    for chunk in client.stream(prompt):
+        yield chunk.text
+```
+
+詳しくは [ストリーミング](streaming.md) を参照してください。
+
+## 5. 回数制限を守る
+
+```python
+spot = bs.Spot("my_app", tokens_per_minute=600)
+
+@spot.mark                 # 外側: キャッシュ
+@spot.consume(cost=1)      # 内側: 実際に実行されるときだけ消費する
+def call_api(query: str) -> str:
+    ...
+```
+
+**順序が重要です。** `mark` を外側に置くと、キャッシュヒット時には回数制限を消費しません。詳しくは [Rate Limiting](rate_limiting.md) を参照してください。
+
+## 6. 保存を待つか、待たないか { #save_sync }
+
+既定では、保存が完了してから結果を返します（`save_sync=True`）。保存に失敗した場合は例外になるため、「成功したのに保存されていなかった」ことに気づけます。
+
+応答時間を優先したい場合は、保存をバックグラウンドに回せます。
+
+```python
+spot = bs.Spot("my_app", save_sync=False)
+
+with spot:
+    for prompt in prompts:
+        ask_llm(prompt)      # 結果はすぐ返り、保存は裏で行われる
+# with を抜けるとき、未完了の保存が終わるのを待ちます
+```
+
+| | `save_sync=True`（既定） | `save_sync=False` |
+|---|---|---|
+| 結果が返るタイミング | 保存の完了後 | 関数の完了直後 |
+| 保存に失敗したとき | 例外が送出される | ERROR ログと `on_save_error` コールバック |
+| 向いている用途 | バッチ処理、スクリプト | Web API、対話型の UI |
+
+`with spot:` は保存の完了を待つだけで、Spot を終了しません。ブロックの後も同じ Spot を使い続けられます。
+`with` を使えない場面では `spot.flush()` を呼びます（制限時間内に完了したかを `bool` で返します）。
+
+バックグラウンド保存の失敗を監視ツールへ通知する方法は、[キャッシュキーの仕組み](caching.md#on_save_error) の「保存の失敗を検知する」を参照してください。
+
+## 7. 手を入れられない関数をキャッシュする
+
+ライブラリの関数など、デコレータを付けられない関数は `cached_run` で包みます。
+
+```python
+from external_lib import simulate
+
+with spot.cached_run(simulate, version="v1") as cached_simulate:
+    results = [cached_simulate(x) for x in range(10)]
+```
+
+`cached_run` は `mark` と同じオプション（`version`、`keygen`、`retention` など）を受け取ります。複数の関数を渡すと、タプルで返ります。
+
+## 8. 保存された結果を見る・消す
 
 ```bash
-# 完全修飾名で正確に対象を絞る
-beautyspot prune .beautyspot/my_app.db --days 30 --func package_a.tasks.preprocess
+beautyspot list  .beautyspot/my_app.db                   # 一覧
+beautyspot show  .beautyspot/my_app.db <cache_key>       # 1 件の詳細
+beautyspot clear .beautyspot/my_app.db --func ask_llm    # 特定の関数の結果を削除
 ```
 
-短い関数名も後方互換として使えますが、**同名関数がある場合は完全修飾名を推奨**します。
+詳しくは [CLI & Dashboard](cli.md) を参照してください。
 
 ---
 
-## 3. Parallel Execution (並列実行と共有フック)
+## 知っておくと役立つこと
 
-`beautyspot` は、`ThreadPoolExecutor` などを用いた並列タスク実行をネイティブにサポートしています。
-複数のスレッドから同じフックインスタンスを共有してメトリクス（進捗、トークン数など）を収集する場合、**`ThreadSafeHookBase`** を使用することで、競合状態（Race Condition）を防ぎつつ安全に集計を行えます。
+### 同名の関数は区別されます
 
-!!! note "内部ロック機構 (`threading.RLock`)"
-    `ThreadSafeHookBase` は内部で再入可能ロック (`RLock`) を使用しています。これにより、フック内で `super().on_cache_hit(context)` などを呼び出してもデッドロックが発生せず、安全に派生クラスを実装できます。
+キャッシュは関数の完全修飾名（`モジュール名.関数名`）で区別されます。別のモジュールにある同名の関数が、キャッシュを共有することはありません。CLI の `--func` には、短い関数名と完全修飾名のどちらも指定できます。
 
-### Thread-Safe な集計パターン
+```bash
+beautyspot clear .beautyspot/my_app.db --func package_a.tasks.preprocess
+```
 
-以下の例では、5つのスレッドで並列にタスクを実行し、共通のカウンタを安全に更新しています。
+関数を別のモジュールへ移動したり、名前を変えたりすると、それまでのキャッシュは参照されなくなります。
+
+### 同時に来た同じ呼び出しは、1 回だけ実行されます
+
+同じプロセスの中で、同じ引数の呼び出しが同時に発生した場合、実行されるのは 1 回だけです。他の呼び出しはその結果を待ちます（ストリーミングを除く）。
+複数のプロセスやマシンにまたがる重複実行の抑止は行いません。
+
+### 実行状況を集計する（フック）
+
+キャッシュヒット・ミスの回数や、節約できたトークン数を集計したい場合は、フックを使います。
 
 ```python
-import concurrent.futures
 from beautyspot.hooks import ThreadSafeHookBase
 
-class ConcurrentCounterHook(ThreadSafeHookBase):
+class Counter(ThreadSafeHookBase):
     def __init__(self):
-        super().__init__()  # ⚠️ 必須：内部ロックの初期化
-        self.count = 0
+        super().__init__()   # 必須: 内部ロックの初期化
+        self.hits = 0
+        self.misses = 0
 
     def on_cache_hit(self, context):
-        self.count += 1  # ロックは自動適用されます
+        self.hits += 1
 
     def on_cache_miss(self, context):
-        self.count += 1
+        self.misses += 1
 
-counter = ConcurrentCounterHook()
+counter = Counter()
 
-with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-    # 複数のタスクに同じ counter インスタンスを渡す
-    futures = [
-        executor.submit(spot.cached_run(heavy_task, hooks=[counter]), i) 
-        for i in range(20)
-    ]
-    concurrent.futures.wait(futures)
-
-print(f"Total processed: {counter.count}")
-
+@spot.mark(hooks=[counter])
+def ask_llm(prompt: str) -> str:
+    ...
 ```
 
----
+`ThreadSafeHookBase` は、複数のスレッドから呼ばれても安全に集計できます。単一スレッドでしか使わない場合は `HookBase` で構いません。
+フックが受け取る `context` には、`func_name`、`cache_key`、`args`、`kwargs`、`result`（ヒット時・ミス時）などが含まれます。フックの中で発生した例外は、ログに記録されるだけで、関数の実行には影響しません。
 
-## 4. コンテキストマネージャによる同期 (Flush)
+### テストで使う
 
-`wait=False`（非同期保存）を使用している場合、アプリケーションが終了する前にバックグラウンドの保存処理を完了させる必要があります。`with spot:` ブロックは、**「溜まっている保存タスクをすべて完了させる同期ポイント（Flush）」** として機能します。
-
-### 推奨されるパターン：バッチ処理の区切り
-
-大量の並列処理やループ処理の後に `with` ブロックを抜けることで、全データの永続化を保証します。
+テストでは、一時ディレクトリに保存先を作ると、テスト同士や本番のキャッシュと干渉しません。
 
 ```python
-spot = bs.Spot("my_app", default_wait=False)
+import pytest
+import beautyspot as bs
 
-def run_experiment():
-    with spot:
-        # このブロック内の保存はバックグラウンドで行われる
-        for i in range(100):
-            process_data(i)
-            
-    # ブロックを抜ける際、未完了の保存タスクがすべて終わるまで待機します
-    # ここに来た時点で、100件すべてのキャッシュがストレージに書き込まれています
-
+@pytest.fixture
+def spot(tmp_path):
+    db = bs.SQLiteTaskDB(tmp_path / "test.db")
+    spot = bs.Spot("test", db=db, storage_backend=bs.LocalStorage(tmp_path / "blobs"))
+    yield spot
+    spot.shutdown()
+    db.shutdown()   # 自分で渡した DB は、自分で停止します
 ```
+
+詳しくは [Testing](../cookbooks/testing.md) を参照してください。

@@ -1,69 +1,105 @@
-## 🧩 . Custom Types (Pandas, Pydantic, etc...)
+# 🧩 Custom Types
 
-Pandas DataFrame のような複雑なオブジェクトをキャッシュしたい場合、`@spot.register` デコレータを使ってシリアライズ（保存）とデシリアライズ（復元）の方法を登録します。
+独自の型や、ライブラリの型を戻り値として保存する方法です。
 
-**Point:**
-* **Parquet** 形式を使うことで、高速かつ圧縮効率の良い保存が可能です。
-* クラス定義そのものをデコレートするパターンです。
+## まず確認: 登録が要らない型
+
+次の型は、何もしなくても保存できます。戻り値の型アノテーションを書けば、同じ型で復元されます。
+
+* pydantic モデル（v2）
+* dataclass
+* `Enum`、`NamedTuple`、`tuple`、`set`、`frozenset`
 
 ```python
-import pandas as pd
-import io
+from dataclasses import dataclass
 import beautyspot as bs
 
-spot = bs.Spot("data_science_workspace")
+spot = bs.Spot("my_app")
 
-# --- 方法 A: 既存のクラスを登録する場合 (register_type) ---
-def encode_df(df: pd.DataFrame) -> bytes:
-    with io.BytesIO() as buffer:
-        df.to_parquet(buffer)
-        return buffer.getvalue()
+@dataclass
+class Result:
+    score: float
+    labels: list[str]
 
-def decode_df(data: bytes) -> pd.DataFrame:
-    with io.BytesIO(data) as buffer:
-        return pd.read_parquet(buffer)
-
-spot.register_type(pd.DataFrame, code=20, encoder=encode_df, decoder=decode_df)
-
-# --- 方法 B: 自作クラスを登録する場合 (@spot.register) ---
-@spot.register(
-    code=21,
-    encoder=lambda obj: obj.to_json(),
-    decoder=lambda data: MyResult.from_json(data),
-)
-class MyResult:
-    def __init__(self, summary: dict):
-        self.summary = summary
-    # ... methods ...
-
-# Usage
-@spot.mark(save_blob=True)
-def heavy_processing(csv_path: str) -> pd.DataFrame:
-    return pd.read_csv(csv_path)
-
+@spot.mark
+def analyze(text: str) -> Result:
+    return Result(score=0.9, labels=["positive"])
 ```
 
-Beautyspot は中間表現（辞書など）のシリアライズを自動的に処理します。エンコーダからは、単に、復元可能なように作られたmsgpackでシリアライズ可能な型を返すだけで構いません。
+詳しくは [戻り値の保存と復元](../guides/serialization.md) を参照してください。以降は、それ以外の型を扱う方法です。
+
+## NumPy 配列
 
 ```python
-from pydantic import BaseModel
-from beautyspot import Spot
+import io
+import numpy as np
 
-spot = Spot("pydantic_app")
+def encode_ndarray(arr: np.ndarray) -> bytes:
+    with io.BytesIO() as f:
+        np.save(f, arr, allow_pickle=False)
+        return f.getvalue()
 
-class User(BaseModel):
-    name: str
-    age: int
+def decode_ndarray(data: bytes) -> np.ndarray:
+    with io.BytesIO(data) as f:
+        return np.load(f, allow_pickle=False)
 
-@spot.register(
-    code=10,
-    # Encoder: モデル -> 辞書
-    # シリアライザがこの辞書を自動的にバイト列へパックします。
-    encoder=lambda obj: obj.model_dump_json(),
-    # Decoder: 辞書 -> モデル
-    # シリアライザがバイト列を辞書にアンパックしてからこれを呼び出します。
-    decoder=lambda data: User.model_validate_json(data),
-)
-class User(BaseModel):
-    pass
+spot.register_type(np.ndarray, code=20, encoder=encode_ndarray, decoder=decode_ndarray)
+
+@spot.mark
+def embed_all(texts: list[str]) -> np.ndarray:
+    ...
 ```
+
+!!! warning "`allow_pickle=False` を指定してください"
+    `np.load` は、既定の設定によっては pickle を読み込みます。`allow_pickle=False` を明示することで、「キャッシュを読んでもコードは実行されない」という性質を保てます。
+
+## pandas DataFrame
+
+Parquet 形式で保存します（`pyarrow` が必要です）。
+
+```python
+import io
+import pandas as pd
+
+def encode_df(df: pd.DataFrame) -> bytes:
+    with io.BytesIO() as f:
+        df.to_parquet(f)
+        return f.getvalue()
+
+def decode_df(data: bytes) -> pd.DataFrame:
+    with io.BytesIO(data) as f:
+        return pd.read_parquet(f)
+
+spot.register_type(pd.DataFrame, code=21, encoder=encode_df, decoder=decode_df)
+
+@spot.mark
+def load_and_clean(csv_path: str) -> pd.DataFrame:
+    ...
+```
+
+1 MiB を超える結果は、自動的に blob ストレージ（ファイル）に保存されます。
+
+## 自作のクラス
+
+dataclass や pydantic モデルにできないクラスは、デコレータで登録します。`encoder` は、保存可能な値（dict など）かバイト列を返します。
+
+```python
+@spot.register(
+    code=22,
+    encoder=lambda obj: {"summary": obj.summary},
+    decoder=lambda data: Report(data["summary"]),
+)
+class Report:
+    def __init__(self, summary: dict):
+        self.summary = summary
+```
+
+## `code` の決め方
+
+* 0〜127 の整数で、Spot の中で重複しないようにします。
+* **一度使った番号を、別の型に付け替えないでください。** 過去のキャッシュが、別の型として読まれてしまいます。型を廃止した場合も、その番号は欠番にします。
+* アプリケーションの起動時に、キャッシュを読む前に登録してください。未登録の状態で読み出すと、そのエントリは復元できません。
+
+## 特定の関数だけで使う型
+
+Spot 全体に登録したくない場合は、関数ごとにシリアライザを渡せます（[Task-specific Serializers](task_serializer.md)）。

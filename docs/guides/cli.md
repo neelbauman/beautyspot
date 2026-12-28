@@ -1,99 +1,120 @@
-# CLI & Dashboard Guide
+# CLI & Dashboard
 
-`beautyspot` は、キャッシュされたデータの閲覧や、ディスク容量を管理するためのコマンドラインツールを提供しています。
-
-## Dashboard (UI)
-
-キャッシュされたタスクの実行履歴、結果、依存関係などをブラウザで視覚的に確認できます。
-
-### Basic Usage
+`beautyspot` コマンドで、保存された結果の確認と整理ができます。
 
 ```bash
-beautyspot ui <path_to_db>
-
+beautyspot --help
 ```
 
-* **`<path_to_db>`**: Spotを作成した際に指定したデータベースファイルのパス（デフォルトでは `.beautyspot/project_name.db` など）。
+多くのコマンドは、最初の引数にデータベースファイルのパスを取ります。`bs.Spot("my_app")` で作成した場合、パスは `.beautyspot/my_app.db` です。
 
----
+## 確認する
 
-## メンテナンスとクリーンアップ
-
-タスクを実行し続けると、キャッシュデータベースやストレージ容量が増加していきます。`beautyspot` はこれらを管理するために、目的別の3つのコマンドを提供しています。
-
-### コマンドの役割分担
-
-| コマンド | アプローチ | 対象 | 目的 | 推奨頻度 |
-| --- | --- | --- | --- | --- |
-| **`gc`** | **宣言的 (Declarative)** | 全体 | **ポリシー執行**（期限切れデータの削除）とゴミ掃除 | 定期実行 (Daily) |
-| **`prune`** | **命令的 (Imperative)** | タスク | **手動介入**（「30日以上前のデータ」を一括削除） | 必要に応じて |
-| **`clean`** | **修復 (Repair)** | ファイル | **整合性回復**（DBにない孤立ファイルの削除） | トラブル時のみ |
-
-### 1. ガベージコレクション (`gc`)
-
-`gc` は、**日常的なメンテナンス**で使用するメインコマンドです。
-ワークスペース内の全てのデータベースをスキャンし、事前に定義されたルール（Lifecycle Policy）に従って不要なデータを削除します。
-
-**主な機能:**
-
-1. **期限切れタスクの削除**: `@mark(retention="7d")` などで設定された期限を過ぎたデータを、全てのデータベースから削除します（デフォルト有効）。
-2. **ゾンビプロジェクトの削除**: `.db` ファイルが削除され、取り残されたストレージディレクトリを削除します。
-
-**使用例:**
+### `list` — 一覧
 
 ```bash
-# 全てのプロジェクトをスキャンし、期限切れデータとゾンビプロジェクトを削除
-$ beautyspot gc
-
-# 期限切れタスクの削除は行わず、ゾンビプロジェクトの削除のみ行う
-$ beautyspot gc --no-expired
-
-# 実際に削除せず、何が消えるか確認する
-$ beautyspot gc --dry-run
-
+beautyspot list                                   # ワークスペース内のデータベースの一覧
+beautyspot list .beautyspot/my_app.db             # 保存された結果の一覧（新しい順に 20 件）
+beautyspot list .beautyspot/my_app.db -n 100      # 件数を指定
+beautyspot list .beautyspot/my_app.db --func ask_llm   # 関数で絞り込む
 ```
 
-**推奨:** `cron` 等で定期実行することで、宣言した保持期間（Retention）に従ってディスク容量が自動的に管理されます。
-
-### 2. 古いタスクの手動削除 (`prune` / `clear`)
-
-`prune` は、ポリシーに関係なく、**「古いデータを一括で消したい」** 場合に使用します。ディスク容量が逼迫した場合の緊急対応などに適しています。
-
-**例:** 最終更新から30日以上経過したタスクを無条件で削除する
+### `show` — 1 件の詳細
 
 ```bash
-$ beautyspot prune .beautyspot/project.db --days 30
-
+beautyspot show .beautyspot/my_app.db 3f9a2c      # キャッシュキー（前方一致で可）
 ```
 
-* **動作:** 指定された日数より古いレコードを削除します。
-* **孤立ファイルの削除**: デフォルトで `--clean-blobs` が有効になっており、関連するBlobファイルも削除されます。削除したくない場合は `--no-clean-blobs` を指定します。
-
-また、日数に関係なく**キャッシュ全体（または特定関数のみ）をすべてクリア**したい場合は `clear` コマンドを使用します。
+### `stats` — 統計
 
 ```bash
-# キャッシュ全体をクリア
-$ beautyspot clear .beautyspot/project.db
-
-# 特定関数のキャッシュのみクリア
-$ beautyspot clear .beautyspot/project.db --func my_function
-
+beautyspot stats .beautyspot/my_app.db            # 関数ごとの件数とサイズ
 ```
-（こちらもデフォルトで `--clean-blobs` が有効です。）
 
-!!! note "関数名フィルタについて"
-    `--func` などの関数名フィルタは、**完全修飾名（`module.qualname`）を優先**してマッチします。
-    同名関数がある場合は完全修飾名を指定してください。短い関数名も後方互換のため引き続き使えます。
-    具体例は Usage Patterns の「Function Identity」セクションを参照してください: `docs/guides/usage_patterns.md`。
+## 削除する
 
-### 3. 孤立ファイルのクリーンアップ (`clean`)
+| コマンド | 何を削除するか | 使う場面 |
+|---|---|---|
+| `clear` | すべて、または特定の関数の結果 | やり直したい、不要になった関数の結果を消したい |
+| `prune` | 指定した日数より古い結果 | ディスクを空けたい |
+| `gc` | 期限切れの結果と、孤立したファイル | 定期的な掃除 |
+| `clean` | データベースに記録の無い孤立ファイル | 異常終了の後の修復 |
 
-`clean` は、**ストレージの整合性を修復** するための低レイヤーコマンドです。
-通常、`gc` や `prune` が自動的に整合性を保つため、頻繁に使う必要はありません。プロセスのクラッシュなどで「DBレコードは消えたが、ファイルだけ残っている」状態が発生した場合に使用します。
+削除系のコマンドは、実行前に確認を求めます。`--force`（`-y`）で確認を省略できます。
 
-**例:**
+### `clear` — まとめて削除
 
 ```bash
-$ beautyspot clean .beautyspot/project.db
+beautyspot clear .beautyspot/my_app.db                    # すべて削除
+beautyspot clear .beautyspot/my_app.db --func ask_llm     # 特定の関数の結果だけ削除
+```
 
+### `prune` — 古い結果を削除
+
+```bash
+beautyspot prune .beautyspot/my_app.db --days 30               # 30 日以上前の結果を削除
+beautyspot prune .beautyspot/my_app.db --days 30 --dry-run     # 何が削除されるかを確認するだけ
+```
+
+`clear` と `prune` は、既定で関連する blob ファイルも削除します（`--no-clean-blobs` で無効化）。
+
+### `gc` — 期限切れと孤立ファイルの掃除
+
+カレントディレクトリの `.beautyspot/` にあるすべてのデータベースを対象に、次のものを削除します。
+
+1. `retention` で指定した期限を過ぎた結果
+2. データベースが削除されて取り残された blob ディレクトリ
+
+```bash
+beautyspot gc                # 掃除を実行
+beautyspot gc --dry-run      # 何が削除されるかを確認するだけ
+beautyspot gc --no-expired   # 期限切れの削除は行わず、取り残されたディレクトリだけ削除
+```
+
+保持期間の指定方法は [Data Lifecycle](lifecycle.md) を参照してください。
+
+### `clean` — 孤立ファイルの修復
+
+プロセスの異常終了などで「記録は消えたが、ファイルだけ残っている」状態になった場合に使います。通常は必要ありません。
+
+```bash
+beautyspot clean .beautyspot/my_app.db
+```
+
+!!! note "関数名の指定について"
+    `--func` には、短い関数名（`ask_llm`）と完全修飾名（`my_package.llm.ask_llm`）のどちらも指定できます。
+    同名の関数が複数のモジュールにある場合は、完全修飾名を指定してください。
+
+## Dashboard
+
+保存された結果を、ブラウザで確認できます。
+
+```bash
+pip install "beautyspot[dashboard]"
+beautyspot ui .beautyspot/my_app.db
+```
+
+!!! warning "ダッシュボードには認証がありません"
+    ダッシュボードからは、キャッシュされた結果の閲覧と削除ができます。そのため、既定では `localhost` でのみ待ち受けます。
+    別のマシンから接続する必要がある場合は `--host` で待ち受けアドレスを指定できますが、信頼できるネットワーク内に限ってください。
+
+    ```bash
+    beautyspot ui .beautyspot/my_app.db --host 0.0.0.0
+    ```
+
+ダッシュボードは、開発中の確認のための簡易ビューアです。`ui` 以外のコマンドは、追加の依存なしで動作します。
+
+## コーディングエージェント向けスキル
+
+```bash
+beautyspot skill install     # ./.claude/skills/beautyspot/ にスキルをインストール
+beautyspot skill show        # スキルの内容を標準出力に表示
+```
+
+詳しくは [Coding Agent との連携](agent_skill.md) を参照してください。
+
+## その他
+
+```bash
+beautyspot version           # バージョンを表示
 ```

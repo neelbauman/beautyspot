@@ -10,9 +10,17 @@
 
 `@spot.mark` デコレータを使用、または `spot.cached_run()` で関数を登録することで、その関数は自動的にキャッシュ対応となります。入力引数に基づいて一意のキャッシュキーが生成され、同じ引数での呼び出しはストレージから結果を復元します。
 
+### 1.1 戻り値の変換と復元
+
+関数の実行直後に、結果を保存形式（MessagePack）へ変換し、そこから復元した値を呼び出し元へ返します。復元先の型は、関数の戻り値アノテーションで決まります。これにより、初回の呼び出しとキャッシュヒット時で、同じ値が返ります（[戻り値の保存と復元](../guides/serialization.md)）。
+
+### 1.2 ストリーミング
+
+ジェネレータ関数・非同期ジェネレータ関数を `mark` すると、要素を流しながら蓄積し、最後まで読み切られた時点で保存します。キャッシュヒット時は、保存した要素を再生します（[ストリーミング](../guides/streaming.md)）。
+
 ### 2. 非ブロッキング保存 (Non-blocking Persistence)
 
-v2.0 では、`Spot` 初期化時に `default_wait=False` を設定するか、`@mark(wait=False)` を指定することで、保存処理をバックグラウンドスレッドで実行できます。これにより、計算終了直後に制御がユーザーに戻り、I/O 待ちによる遅延が解消されます。
+既定（`save_sync=True`）では、保存の完了を待ってから結果を返します。`Spot` 初期化時に `save_sync=False` を設定するか、`@spot.mark(save_sync=False)` を指定すると、保存処理をバックグラウンドスレッドで実行できます。保存の失敗は例外にならず、ERROR ログと `on_save_error` コールバックで通知されます。
 
 ### 3. 同期ポイントとしての Flush
 
@@ -21,19 +29,17 @@ v2.0 では、`Spot` 初期化時に `default_wait=False` を設定するか、`
 
 ### 4. ライフサイクルフック (Lifecycle Hooks)
 
-v2.0から、関数の実行パイプラインに介入できるクラスベースのフックシステム (`HookBase`) が導入されました。`@spot.mark(hooks=[...])` を指定することで、関数の実行前 (`pre_execute`)、キャッシュヒット時 (`on_cache_hit`)、キャッシュミス時 (`on_cache_miss`) にカスタムロジックを差し込めます。これにより、レイテンシ計測やAPIコスト計算などを容易に実装できます。
+関数の実行パイプラインに介入できるクラスベースのフックシステム (`HookBase`) があります。`@spot.mark(hooks=[...])` を指定することで、関数の実行前 (`pre_execute`)、キャッシュヒット時 (`on_cache_hit`)、キャッシュミス時 (`on_cache_miss`) にカスタムロジックを差し込めます。これにより、レイテンシ計測やAPIコスト計算などを容易に実装できます。
 
 ## 使用例
 
 ### 基本的なデコレータの使用
 
 ```python
-@spot.mark(version="1.0", save_blob=True)
-def heavy_task(data):
+@spot.mark(version="1.0")
+def heavy_task(data: dict) -> dict:
     # 重い処理
     return result
-
-
 ```
 
 ### 局所的なキャッシュ実行 (cached_run)
@@ -52,7 +58,7 @@ with spot.cached_run(my_func, version="v1") as task:
 
 ```python
 # 保存を待たずに即座に値を返す
-@spot.mark(wait=False)
+@spot.mark(save_sync=False)
 def async_save_task(x):
     return x * 10
 
@@ -118,8 +124,9 @@ sequenceDiagram
     Spot->>Cache: get(cache_key) (キャッシュの取得要求)
     Cache->>Storage: データの読み込み
     Storage-->>Cache: シリアライズされたデータ
-    Cache->>Cache: デシリアライズ (復元)
-    Cache-->>Spot: 復元されたオブジェクト
+    Cache->>Cache: デシリアライズ
+    Cache-->>Spot: 保存されていたデータ
+    Spot->>Spot: 戻り値アノテーションに従って型を復元 (Restorer)
 
     Spot->>Spot: on_cache_hit フック発火
     
@@ -183,7 +190,7 @@ sequenceDiagram
         Executor-->>BGLoop: 結果を返す (IO処理の正常完了を通知)
     else 例外発生
         Executor->>Spot: Spot._handle_save_error() (エラーのロギングとユーザーフックの実行)
-        Note right of Executor: 例外は握り潰さずロギング＆<br/>on_background_errorフックを実行
+        Note right of Executor: 例外は握り潰さずロギング＆<br/>on_save_errorコールバックを実行
         Executor-->>BGLoop: 処理完了を通知 (ワーカースレッド内の例外は上位イベントループに伝搬させない)
     end
     deactivate Executor
@@ -198,7 +205,7 @@ sequenceDiagram
         Spot->>BGLoop: _BackgroundLoop.stop(save_sync=True) (新規タスク受付を停止し、ループの終了を要求)
         
         BGLoop->>BGLoop: _BackgroundLoop._is_shutting_down = True (内部フラグを立てて新規タスクを拒否)
-        Note right of User: Mainスレッドは最大 drain_timeout 秒間、<br/>BGLoopスレッドの完了を thread.join() で待機する
+        Note right of User: Mainスレッドは最大 flush_timeout 秒間、<br/>BGLoopスレッドの完了を thread.join() で待機する
 
         alt 実行中のタスクが残っている場合
             BGLoop->>BGLoop: _BackgroundLoop._task_wrapper() のfinally内で<br/>loop.stop() を発行 (最後のタスク完了時にループを停止)

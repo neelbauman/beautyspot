@@ -1,70 +1,94 @@
-## ☁️ . Cloud Storage via Rclone (Google Drive as S3)
+# ☁️ Cloud Storage
 
-**"無限のストレージを、無料で。"**
+大きな結果を、S3 や S3 互換のストレージに保存する方法です。
 
-[Rclone](https://rclone.org/) を使って Google Drive などを S3 互換 API として公開し、それを `beautyspot` の保存先として利用するテクニックです。
-
-### Step 1: Rclone の準備
-
-以下のコマンドで、最新の安定版（Stable）をインストールします。
+## Amazon S3
 
 ```bash
-curl https://rclone.org/install.sh | sudo bash
+pip install "beautyspot[s3]"
 ```
-
-rcloneで、Google Drive をリモート接続先として設定します。
-
-```bash
-rclone config
-
-# 以後、指示に従ってGoogle Driveを選択。gdriveという名前で作成する。
-```
-
-ターミナルで Rclone を S3 ゲートウェイモードで起動します。
-
-```bash
-# Google Drive のリモート名が "gdrive" の場合
-rclone serve s3 gdrive: \
-    --addr 127.0.0.1:8080 \
-    --auth-key my_access_key,my_secret_key \
-    --vfs-cache-mode full \
-    --vfs-cache-max-age 24h
-```
-
-### Step 2: Spot の設定
-
-`s3_opts` で `endpoint_url` をローカルに向けます。
-
-Google Drive へのアクセス制限を考えて、late limit をかけても良いでしょう。
 
 ```python
 import beautyspot as bs
+from beautyspot.storage import S3Storage
 
 spot = bs.Spot(
-    name="gdrive_project",
-    tpm=60,
-    # s3://{bucket_name} の形式で指定
-    # Rcloneの場合、Google Drive直下のフォルダ名がバケット名として認識されます
-    # Google Drive 直下に observability-storage という名前のディレクトリを作成した場合の Example
-    storage_path="s3://observability-storage",
-    
-    # S3互換接続のためのオプション (Boto3 clientへの引数となります)
-    s3_opts={
-        "endpoint_url": "http://localhost:8080",
-        "aws_access_key_id": "my_access_key",       # Rcloneの --auth-key で指定したID #pragma: allowlist secret
-        "aws_secret_access_key": "my_secret_key",   # Rcloneの --auth-key で指定したSecret #pragma: allowlist secret
-        "region_name": "us-east-1"        # ダミーでOKですが指定推奨
-    }
+    "my_app",
+    storage_backend=S3Storage("s3://my-bucket/beautyspot/my_app"),
+    save_blob=True,     # すべての結果を S3 に保存する（省略すると 1 MiB を超える結果だけ）
 )
 
-@spot.mark(save_blob=True, version="v0.1.0")
-@spot.consume(cost=1)
-def generate_large_dataset():
-    # 戻り値は自動的に Google Drive 上の 'beautyspot-data' フォルダ内に保存されます
-    return b"..." * 1024 * 1024
-
-
-if __name__ == "__main__":
-    generate_large_dataset()
-
+@spot.mark
+def generate_report(topic: str) -> bytes:
+    ...
 ```
+
+* 認証情報は、boto3 の標準的な方法（環境変数、`~/.aws/`、IAM ロール）で解決されます。
+* 「どの結果がどこにあるか」というメタデータは、ローカルの SQLite（`.beautyspot/my_app.db`）に保存されます。**このファイルが無いと、S3 上のデータは参照できません。** 複数のマシンでキャッシュを共有したい場合は、[独自の DB バックエンド](../guides/custom_backend.md) が必要です。
+
+!!! danger "プレフィックスは専用のものを使ってください"
+    `beautyspot gc` や `clean` は、指定したプレフィックス配下のうち、DB から参照されていないオブジェクトを削除します。
+    他の用途のファイルと同じプレフィックスを共有しないでください。
+
+## S3 互換のストレージ（MinIO、Cloudflare R2 など）
+
+`S3Storage` の第 2 引数は、`boto3.client("s3", ...)` にそのまま渡されます。
+
+```python
+storage = S3Storage(
+    "s3://my-bucket/beautyspot",
+    {
+        "endpoint_url": "https://<account>.r2.cloudflarestorage.com",
+        "region_name": "auto",
+    },
+)
+spot = bs.Spot("my_app", storage_backend=storage)
+```
+
+アクセスキーは、コードに書かずに環境変数（`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`）で渡すことを勧めます。
+
+## Rclone 経由で Google Drive などを使う
+
+[Rclone](https://rclone.org/) は、Google Drive などのストレージを S3 互換の API として公開できます。
+
+### 1. Rclone を S3 ゲートウェイとして起動する
+
+Rclone のインストールとリモートの設定（`rclone config`）は、[公式ドキュメント](https://rclone.org/install/) を参照してください。ここでは、リモート名を `gdrive` として設定済みとします。
+
+```bash
+rclone serve s3 gdrive: \
+    --addr 127.0.0.1:8080 \
+    --auth-key "$RCLONE_ACCESS_KEY,$RCLONE_SECRET_KEY" \
+    --vfs-cache-mode full
+```
+
+### 2. Spot の保存先に指定する
+
+```python
+import os
+import beautyspot as bs
+from beautyspot.storage import S3Storage
+
+storage = S3Storage(
+    # Google Drive 直下のフォルダ名が、バケット名として扱われます
+    "s3://beautyspot-cache/my_app",
+    {
+        "endpoint_url": "http://127.0.0.1:8080",
+        "aws_access_key_id": os.environ["RCLONE_ACCESS_KEY"],
+        "aws_secret_access_key": os.environ["RCLONE_SECRET_KEY"],
+        "region_name": "us-east-1",     # 値は任意ですが、指定が必要です
+    },
+)
+
+# Google Drive 側のアクセス制限に配慮して、回数制限をかけておく
+spot = bs.Spot("gdrive_app", storage_backend=storage, save_blob=True, tokens_per_minute=60)
+
+@spot.mark(version="v1")
+@spot.consume(cost=1)
+def generate_large_dataset() -> bytes:
+    return b"..." * 1024 * 1024
+```
+
+## キャッシュの内容は暗号化されません
+
+`beautyspot` は、結果を平文で保存します。秘密や個人情報を含む結果をクラウドに置く場合は、バケットの暗号化（SSE）とアクセス制御を設定してください。

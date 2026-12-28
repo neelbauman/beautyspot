@@ -1,70 +1,98 @@
 # 🌐 Web Applications (FastAPI / Gunicorn)
 
-Web アプリケーションにおいて `beautyspot` を導入する際の、ライフサイクル管理とマルチプロセス環境での最適化ガイドです。
+Web アプリケーションで `beautyspot` を使うときの構成です。
 
-## 🚀 1. FastAPI との統合 (Lifespan 構成)
+## 1. FastAPI との統合
 
-FastAPI の `lifespan` を使用して、アプリケーションの起動時に `Spot` インスタンスを初期化し、終了時に実行中のバックグラウンドタスクを安全に完了させます。
+Spot はモジュールレベルで 1 つ作り、アプリケーションの終了時に `shutdown()` を呼びます。
 
 ```python
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 import beautyspot as bs
 
-# プロセス全体で共有する Spot インスタンス
 spot = bs.Spot(
-    name="my_web_api",
-    tpm=60,                # レート制限
-    default_wait=False,    # 保存を非同期化してレスポンス速度を優先
-    io_workers=8
+    "my_web_api",
+    tokens_per_minute=60,   # 外部 API の回数制限
+    save_sync=False,        # 保存を待たずに応答する
 )
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 起動時の処理
     yield
-    # 終了時: 実行中の保存タスク（Background IO）が完了するのを待つ
-    # これにより、シャットダウン時のキャッシュ消失リスクを低減します
-    spot.shutdown(wait=True)
+    # 終了時: バックグラウンドで実行中の保存が終わるのを待つ
+    spot.shutdown()
 
 app = FastAPI(lifespan=lifespan)
 
-@spot.mark(save_blob=True)
-async def get_prediction(text: str):
-    # 重い処理...
-    return {"result": "data"}
+@spot.mark
+@spot.consume(cost=1)
+async def predict(text: str) -> dict:
+    return await call_external_api(text)
 
 @app.get("/predict")
-async def predict(text: str):
-    return await get_prediction(text)
-
+async def predict_endpoint(text: str):
+    return await predict(text)
 ```
 
-## 🦄 2. Gunicorn (Multi-process) 運用での設計
+### ストリーミング応答
 
-Gunicorn 等でマルチワーカー構成をとる場合、各ワーカープロセスが独立した `Spot` インスタンスを持ちます。この環境では以下の 2 点に留意してください。
+非同期のジェネレータ関数を `mark` すると、`StreamingResponse` にそのまま渡せます。
 
-### レート制限（TPM）の調整
+```python
+from typing import AsyncIterator
+from fastapi.responses import StreamingResponse
 
-現在の `beautyspot` のレートリミッターはメモリ内で管理されるため、制限は**プロセス単位**で適用されます。
+@spot.mark
+async def stream_answer(prompt: str) -> AsyncIterator[str]:
+    async for chunk in client.stream(prompt):
+        yield chunk.text
 
-* **設計指針:** 外部 API の総制限が毎分 100 回で、ワーカー数が 4 の場合、各ワーカーの `tpm` には `25` 前後を設定することを推奨します。
+@app.get("/stream")
+async def stream_endpoint(prompt: str):
+    return StreamingResponse(stream_answer(prompt), media_type="text/plain")
+```
 
-### SQLite の書き込み競合
+クライアントが途中で切断した場合、そのストリームは保存されません（[ストリーミング](../guides/streaming.md)）。
 
-デフォルトの `TaskDB` は SQLite を使用します。
+## 2. 保存を待つか、待たないか
 
-* **設計指針:** 大規模な同時書き込みが発生すると `database is locked` が発生する可能性があります。書き込み頻度が高い場合は、`save_blob=True` を活用して重いデータを外部ストレージ（S3 等）に逃がし、メタデータの書き込み時間を最小化してください。
+| | `save_sync=True`（既定） | `save_sync=False` |
+|---|---|---|
+| 応答時間 | 保存の完了まで待つ | **関数の完了直後に返る** |
+| 保存の確実性 | **高い**（失敗は例外になる） | 保存の完了前にプロセスが強制終了されると失われる |
+| 向いている用途 | バッチ処理 | **Web API、対話型の UI** |
 
-## ⚡ 3. 非ブロッキング IO と永続性のトレードオフ
+`save_sync=False` の場合、保存の失敗は例外にならず、ERROR ログと `on_save_error` コールバックで通知されます。監視ツールへの通知は、[保存の失敗を検知する](../guides/caching.md#on_save_error) を参照してください。
 
-レスポンスタイムを最小化するために `default_wait=False` を設定する場合、速度と引き換えに以下のトレードオフが発生します。
+## 3. 複数ワーカー（Gunicorn など）での注意
 
-| 特性 | `default_wait=True` (デフォルト) | `default_wait=False` |
-| --- | --- | --- |
-| **レスポンス速度** | 低（保存完了まで待機） | **高（即座に返却）** |
-| **保存の確実性** | **極めて高い** | 中（保存完了前にプロセスが強制終了されると消失） |
-| **ユースケース** | バッチ処理、整合性が必須のタスク | **Web API、ユーザー待機が発生する処理** |
+複数のワーカープロセスで動かす場合、プロセスごとに独立した Spot が作られます。
 
-> **Tip:** Web アプリケーションでは `default_wait=False` を推奨しますが、`spot.shutdown(wait=True)` を lifespan 内で呼び出すことで、通常のデプロイや再起動による消失リスクを大幅に軽減できます。
+### 回数制限はプロセスごとに適用されます
 
+リミッターの状態は、プロセスのメモリ上にあります。外部 API の上限が毎分 100 でワーカーが 4 つなら、各 Spot には `tokens_per_minute=25` 前後を設定してください。
+
+### 同じ呼び出しが、複数のワーカーで同時に実行されることがあります
+
+「同時に来た同じ呼び出しを 1 回にまとめる」機能は、同じプロセスの中でのみ働きます。別々のワーカーに同時に届いた同じリクエストは、それぞれ実行されます（どちらの結果も正しく、後から保存されたほうが残ります）。
+
+### SQLite への同時書き込み
+
+既定の DB は SQLite（WAL モード）で、複数のプロセスからの読み書きに対応しています。ただし、書き込みが非常に多い場合は `database is locked` が発生することがあります。その規模になったら、[独自の DB バックエンド](../guides/custom_backend.md) や、専用のキャッシュ基盤への移行を検討してください。
+
+## 4. コンテナで動かす場合
+
+既定の保存先は、カレントディレクトリの `.beautyspot/` です。コンテナでは、再起動で失われないよう、永続ボリュームのパスを明示してください。
+
+```python
+db = bs.SQLiteTaskDB("/data/cache/my_web_api.db")
+spot = bs.Spot(
+    "my_web_api",
+    db=db,
+    storage_backend=bs.LocalStorage("/data/cache/blobs"),
+)
+```
+
+この場合、終了時には `spot.shutdown()` に加えて `db.shutdown()` も呼んでください（自分で渡した DB は、自分で停止します）。

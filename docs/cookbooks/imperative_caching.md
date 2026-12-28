@@ -1,4 +1,4 @@
-## ⚡ . Imperative Caching: `with cached_run`
+# ⚡ Imperative Caching: `with cached_run`
 
 ライブラリの関数や、ソースコードを変更できない関数を「その場限り」でキャッシュしたい場合に最適です。
 
@@ -24,3 +24,10 @@ with spot.cached_run(run_simulation, version="exp-v1") as cached_sim:
 print("Done!")
 
 ```
+
+## 補足
+
+* `cached_run` は `mark` と同じオプション（`version`、`keygen`、`retention`、`hooks` など）を受け取ります。
+* 複数の関数を渡すと、ラッパーがタプルで返ります: `with spot.cached_run(f, g) as (cf, cg): ...`
+* 外部の関数が、内容を識別できない引数（クライアントなど）を取る場合は、`keygen=bs.KeyGen.ignore("client")` で除外します。
+* 外部ライブラリをバージョンアップして結果が変わる可能性があるときは、`version` を変えてください。

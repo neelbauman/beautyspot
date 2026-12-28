@@ -1,147 +1,216 @@
-# 🤖 LLM Applications (LangChain / LlamaIndex)
+# 🤖 LLM Applications
 
-LLM（大規模言語モデル）を活用したアプリケーションにおいて、`beautyspot` は API コストの節約、開発中の試行錯誤の高速化、およびプロバイダーのレート制限遵守を強力にサポートします。
+LLM を使うアプリケーションで、`beautyspot` を使う代表的なパターンをまとめます。
+例では `client` を「LLM の SDK のクライアント」として書いています。お使いの SDK に読み替えてください。
 
-## 🦜 1. LangChain との統合
+## 1. 応答をキャッシュする
 
-LangChain のエコシステムでは、`beautyspot` をカスタムキャッシュとしてラップして使用するか、特定の Chain や Tool の実行を直接キャッシュするのが効果的です。
-
-### 特定の関数をキャッシュする
-
-最もシンプルな方法は、LLM を呼び出すラッパー関数を定義することです。
+LLM を呼び出す部分を関数にして、`@spot.mark` を付けます。
 
 ```python
 import beautyspot as bs
-from langchain_openai import ChatOpenAI
 
-spot = bs.Spot("langchain_app")
+spot = bs.Spot("llm_app")
 
-@spot.mark(version="v1")  # プロンプトを変えたら version を更新
-def get_llm_response(query: str):
-    llm = ChatOpenAI(model="gpt-4")
-    return llm.invoke(query).content
+@spot.mark(version="prompt-v1")
+def ask(question: str, model: str = "your-model-name") -> str:
+    response = client.generate(model=model, prompt=f"質問に答えてください: {question}")
+    return response.text
 
-# 2回目以降は API を叩かずにキャッシュから返却
-response = get_llm_response("富士山の高さは？")
-
-
+ask("富士山の高さは？")   # API が呼ばれる
+ask("富士山の高さは？")   # キャッシュから返る
 ```
 
-## 🗂️ 2. LlamaIndex でのデータ埋め込み（Embeddings）のキャッシュ
+`model` も引数にしておくと、モデルごとに別の結果として保存されます。
 
-RAG（検索拡張生成）アプリケーションにおいて、ドキュメントの埋め込み生成は最もコストと時間がかかる工程の一つです。
+### クライアントを引数で受け取る場合
+
+クライアントのオブジェクトは内容を識別できないため、キーから除外します。
 
 ```python
-import beautyspot as bs
-from llama_index.embeddings.openai import OpenAIEmbedding
-
-spot = bs.Spot("llamaindex_app")
-
-# Embeddings 生成は大量に発生するため、save_blob=True を推奨
-@spot.mark(save_blob=True)
-def get_text_embedding(text: str):
-    embed_model = OpenAIEmbedding()
-    return embed_model.get_text_embedding(text)
-
-# 大量のテキストを処理しても、一度計算したものは永続化される
-embeddings = [get_text_embedding(t) for t in my_documents]
-
-
+@spot.mark(keygen=bs.KeyGen.ignore("client"))
+def ask(question: str, client) -> str:
+    ...
 ```
 
-## ⏳ 3. レート制限とコスト管理
+除外し忘れても誤った結果は返りませんが、キャッシュが効かず、`CacheBypassWarning` が表示されます。
 
-多くの LLM プロバイダーには TPM (Tokens Per Minute) や RPM (Requests Per Minute) の制限があります。`@spot.consume` を使うことで、これらの制限を超えないように自動調整できます。
+## 2. SDK の応答オブジェクトをそのまま保存する
+
+多くの SDK は、応答を pydantic モデルで返します。戻り値の型を書いておけば、登録なしで保存でき、キャッシュからも同じ型で返ります。
 
 ```python
-# 1分間に 20 リクエストに制限
+from some_sdk.types import ChatResponse     # SDK の応答の型（pydantic モデル）
+
 @spot.mark
-@spot.consume(cost=1)
-def safe_llm_call(prompt: str):
-    # API 呼び出し
+def chat(prompt: str) -> ChatResponse:
+    return client.chat(prompt)
+
+response = chat("こんにちは")
+print(response.usage.total_tokens)   # キャッシュから返った場合も、同じように属性を参照できる
+```
+
+必要な情報だけを保存したい場合は、自前の型に詰め替えます。保存サイズが小さくなり、SDK のバージョンアップの影響も受けにくくなります。
+
+```python
+from dataclasses import dataclass
+
+@dataclass
+class Answer:
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+@spot.mark
+def ask(prompt: str) -> Answer:
+    r = client.chat(prompt)
+    return Answer(r.text, r.usage.input_tokens, r.usage.output_tokens)
+```
+
+詳しくは [戻り値の保存と復元](../guides/serialization.md) を参照してください。
+
+## 3. 構造化出力（Structured Output）
+
+LLM に JSON を出力させて pydantic モデルで受け取るパターンも、同じように書けます。
+
+```python
+from pydantic import BaseModel
+
+class Invoice(BaseModel):
+    vendor: str
+    total: float
+    items: list[str]
+
+@spot.mark(version="extract-v3")
+def extract_invoice(document: str) -> Invoice:
+    raw = client.generate_json(prompt=f"請求書の情報を抽出してください:\n{document}")
+    return Invoice.model_validate_json(raw)
+```
+
+`Invoice` のフィールドを変えたときは、`version` を上げてください。
+
+## 4. ストリーミング
+
+```python
+from typing import Iterator
+
+@spot.mark
+def stream(prompt: str) -> Iterator[str]:
+    for chunk in client.stream(prompt):
+        yield chunk.text
+
+for text in stream("物語を書いてください"):
+    print(text, end="", flush=True)
+```
+
+初回は API から届いた順に流れ、2 回目以降は保存した内容が再生されます。途中で終わったストリームは保存されません。詳しくは [ストリーミング](../guides/streaming.md) を参照してください。
+
+## 5. 埋め込み（Embeddings）
+
+RAG では、ドキュメントの埋め込み生成に最も費用と時間がかかります。テキストごとにキャッシュしておくと、ドキュメントを追加したときに、新しい分だけが計算されます。
+
+```python
+@spot.mark
+def embed(text: str, model: str = "your-embedding-model") -> list[float]:
+    return client.embed(model=model, input=text).vector
+
+vectors = [embed(t) for t in documents]
+```
+
+!!! tip "バッチ API を使う場合"
+    複数のテキストをまとめて送る API では、リスト全体が 1 つのキーになります（1 件でも変わると全体が再計算されます）。
+    細かく再利用したい場合は、1 件ずつの関数をキャッシュするか、未計算の分だけをバッチに回す処理を自分で書いてください。
+
+## 6. 回数制限を守る
+
+```python
+spot = bs.Spot("llm_app", tokens_per_minute=60)
+
+@spot.mark                # 外側
+@spot.consume(cost=1)     # 内側: キャッシュに無いときだけ消費する
+def ask(prompt: str) -> str:
     ...
 
-# バッチ処理を行っても、自動的に適切な間隔で実行される
-for p in heavy_prompts:
-    safe_llm_call(p)
-
-
+for p in prompts:         # 自動的に、毎分 60 回に収まる間隔で実行される
+    ask(p)
 ```
 
-## 📝 4. プロンプトのバージョン管理
+LLM のトークン数（TPM）で制限したい場合は、[Rate Limiting](../guides/rate_limiting.md) の「引数に応じてコストを変える」を参照してください。
 
-LLM アプリケーションにおいて、プロンプトは「コード」の一部です。プロンプトを微調整した際に古いキャッシュが返されないよう、`version` 引活用します。
+## 7. プロンプトのバージョン管理
+
+プロンプトは「コード」の一部です。プロンプトを変えたのに古い結果が返ることを防ぐため、`version` と連動させます。
 
 ```python
-PROMPT_TEMPLATE = "あなたは誠実なアシスタントです。質問に答えてください: {query}"
-PROMPT_VERSION = "2024-05-20-v1"
+import hashlib
+
+PROMPT = "あなたは誠実なアシスタントです。質問に答えてください: {question}"
+PROMPT_VERSION = hashlib.sha256(PROMPT.encode()).hexdigest()[:12]
 
 @spot.mark(version=PROMPT_VERSION)
-def ask_assistant(query: str):
-    prompt = PROMPT_TEMPLATE.format(query=query)
-    # LLM 呼び出し...
-    ...
-
-
+def ask(question: str) -> str:
+    return client.generate(prompt=PROMPT.format(question=question)).text
 ```
 
-> **Tip:** プロンプト文字列自体のハッシュ値を `version` に指定することで、プロンプトを変更した瞬間に自動的にキャッシュを無効化する運用も可能です。
+プロンプトを書き換えると `version` が自動的に変わり、新しい結果が保存されます。古い結果は残るため、プロンプトを元に戻せば再びヒットします。
 
-## ⚡ 5. ユーザー体験の向上 (Non-blocking)
+## 8. 途中で止まったバッチを再開する
 
-チャットアプリなどの対話型 UI では、推論結果をユーザーに返した後に、裏側でキャッシュを保存するのが理想的です。`default_wait=False` を設定することで、保存処理を待たずにレスポンスを返せます。
+大量の入力を処理するバッチでは、特別な仕組みは不要です。もう一度実行すれば、完了済みの分はキャッシュから返り、残りだけが実行されます。
 
 ```python
-# 保存をバックグラウンドスレッドへオフロード
-spot = bs.Spot("chat_app", default_wait=False, io_workers=4)
-
-
+def run_batch(prompts: list[str]) -> list[str]:
+    return [ask(p) for p in prompts]    # 何度実行しても、API が呼ばれるのは未完了の分だけ
 ```
 
-## 📊 6. トークン消費量と節約量のトラッキング (Hooksの活用)
+!!! note "失敗した呼び出しは保存されません"
+    関数が例外を送出した場合、何も保存されません。次回の実行で、その入力は再び実行されます。
 
-LLMアプリにおいて「キャッシュによってどれだけのトークン（コスト）を節約できたか」を計測することは非常に重要です。`beautyspot` のフックシステム（`HookBase`）を使うと、実関数のロジックを汚すことなくメトリクスを収集できます。
+## 9. 対話型アプリで応答を待たせない
 
 ```python
-import beautyspot as bs
+spot = bs.Spot("chat_app", save_sync=False)
+```
+
+結果をすぐに返し、保存はバックグラウンドで行います。アプリケーションの終了時に `spot.shutdown()`（または `with spot:`）で、未完了の保存を待ってください。Web アプリケーションでの構成は [Web Applications](web_apps.md) を参照してください。
+
+## 10. 節約できたトークン数を集計する
+
+フックを使うと、関数の中身を変えずに集計できます。
+
+```python
 from beautyspot.hooks import HookBase
 
 class TokenTracker(HookBase):
     def __init__(self):
-        self.consumed_tokens = 0
-        self.saved_tokens = 0
+        self.spent = 0
+        self.saved = 0
 
-    def on_cache_miss(self, context):
-        # APIが実際に呼ばれた場合（消費）
-        # ※実際のアプリでは tiktoken 等で文字列からトークン数を計算します
-        tokens = len(context.result) 
-        self.consumed_tokens += tokens
-        print(f"[API使用] {tokens} トークン消費")
+    def on_cache_miss(self, context):      # 実際に API を呼んだ
+        self.spent += context.result.input_tokens + context.result.output_tokens
 
-    def on_cache_hit(self, context):
-        # キャッシュがヒットした場合（節約）
-        tokens = len(context.result)
-        self.saved_tokens += tokens
-        print(f"[キャッシュヒット] {tokens} トークン節約！")
+    def on_cache_hit(self, context):       # キャッシュで済んだ
+        self.saved += context.result.input_tokens + context.result.output_tokens
 
 tracker = TokenTracker()
-spot = bs.Spot("llm_metrics_app")
 
 @spot.mark(hooks=[tracker])
-def call_expensive_llm(prompt: str):
-    # LLMの呼び出しをシミュレート
-    return "AIからの回答です。"
+def ask(prompt: str) -> Answer:            # 上の「2.」で定義した Answer
+    ...
 
-# 初回実行（キャッシュミス）
-call_expensive_llm("こんにちは") 
-
-# 2回目実行（キャッシュヒット）
-call_expensive_llm("こんにちは")
-
-print(f"累計消費: {tracker.consumed_tokens}, 累計節約: {tracker.saved_tokens}")
-
+print(f"消費: {tracker.spent} / 節約: {tracker.saved}")
 ```
 
-このプラグイン設計により、状態（`tracker.consumed_tokens` など）を維持したまま、複数のタスクを横断してコストを監視することが可能になります。
+複数のスレッドから呼ぶ場合は、`ThreadSafeHookBase` を使ってください。
 
+## フレームワークと組み合わせる
 
+LangChain や LlamaIndex などのフレームワークを使っている場合も、考え方は同じです。**フレームワークを呼び出す自分の関数**に `@spot.mark` を付けます。
+
+```python
+@spot.mark(version="chain-v1")
+def run_chain(question: str) -> str:
+    return chain.invoke({"question": question}).content
+```
+
+チェーンやエージェントの構成を変えたときは、`version` を上げてください（構成の変更は、引数からは検知できません）。

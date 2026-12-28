@@ -8,6 +8,7 @@
 
 キャッシュキーの生成において、`beautyspot` は以下の 3 つを重視しています。
 
+0. **正しさ (Fail closed)**: 内容を確実に識別できない値からは、キーを作りません（`str()` / `repr()` で代用しません）。その場合は `KeyGenerationError` が送出され、呼び出しはキャッシュされずに実行されます（[設計判断](../design_decisions.md#fail-closed-keys)）。
 1. **安定性 (Stability)**: Python のデフォルトの `__repr__` に含まれるメモリアドレス（例: `<Object at 0x...>`）に依存せず、オブジェクトの内容に基づいたハッシュを生成します。
 2. **正規化 (Canonicalization)**: 辞書のキー順序や集合（Set）の順序を固定し、論理的に同じ入力からは必ず同じハッシュが生成されるようにします。
 3. **効率性**: バイナリデータ（Numpy 配列等）を扱う際、テキスト変換のオーバーヘッドを避けるため `msgpack` を利用したバイナリシリアライズを採用しています。
@@ -20,6 +21,10 @@
 * **コレクション**: `dict` はキーでソートされたリストに、`set` はソートされたリストに変換されます。
 * **Numpy 配列**: `numpy` への依存を避けつつ、Duck Typing（`shape`, `dtype`, `tobytes` の確認）によって検知し、バイナリ情報を保持したままハッシュ化されます。これにより、巨大な配列の省略表示によるハッシュ衝突を防ぎます。
 * **カスタムオブジェクト**: `__dict__` または `__slots__` をスキャンし、オブジェクトの構造を反映します。 Pydantic (v1/v2) モデルのスキーマ抽出もサポートしています。
+
+## シグネチャへの束縛
+
+`keygen` を指定しない場合も、引数は関数のシグネチャに当てはめられ、既定値が適用されたうえでキーになります。`f(3)` と `f(x=3)` は同じキーになります。引数がシグネチャに合わない場合は `ArgumentBindingError`（`TypeError` のサブクラス）となり、関数がそのまま呼び出されて Python 本来の `TypeError` が送出されます。
 
 ## キー生成ポリシー (`KeyGenPolicy`)
 
@@ -35,7 +40,7 @@
 ### 使用例: ポリシーの適用
 
 ```python
-from beautyspot.cachekey import KeyGen
+from beautyspot import KeyGen
 
 # 'verbose' 引数を無視し、'input_path' はファイルの中身でハッシュ化する
 policy = KeyGen.map(

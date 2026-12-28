@@ -12,7 +12,7 @@
 * **`CacheMissContext`**: キャッシュが存在せず、実関数が実行された直後に渡されます。新たに生成された `result` にアクセスできます。
 
 ## Error Contexts
-* **`SaveErrorContext`**: バックグラウンド保存 (`wait=False`) 時にエラーが発生した場合、`on_background_error` ハンドラに渡されるコンテキストです。
+* **`SaveErrorContext`**: キャッシュの保存に失敗した場合に、`on_save_error` コールバックへ渡されるコンテキストです。戻り値そのものは含まず、型名（`result_type`）とサイズの概算（`result_size`）を持ちます。
 
-::: beautyspot.content_types
+コンテンツタイプの定義は [Content Types](content_types.md) を参照してください。
 

@@ -32,6 +32,10 @@ theme:
 # 拡張機能設定
 markdown_extensions:
   - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
   - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
@@ -57,24 +61,27 @@ plugins:
 nav:
   - Home: index.md
   - Getting Started: guides/usage_patterns.md
+  - User Guides:
+      - キャッシュキーの仕組み: guides/caching.md
+      - 戻り値の保存と復元: guides/serialization.md
+      - ストリーミング: guides/streaming.md
+      - Rate Limiting: guides/rate_limiting.md
+      - Data Lifecycle: guides/lifecycle.md
+      - CLI & Dashboard: guides/cli.md
+      - Coding Agent との連携: guides/agent_skill.md
   - Cookbooks:
-      - Custom Types: cookbooks/custom_types.md
+      - LLM Applications: cookbooks/llm_apps.md
+      - Web Applications (FastAPI): cookbooks/web_apps.md
+      - Web Scraping: cookbooks/web_scraping.md
+      - Testing: cookbooks/testing.md
       - Imperative Caching: cookbooks/imperative_caching.md
       - Advanced Key Generation: cookbooks/key_generation.md
+      - Custom Types: cookbooks/custom_types.md
+      - Data & ML Pipelines: cookbooks/ml_pipelines.md
+  - Advanced:
+      - 保存先や部品の差し替え: guides/custom_backend.md
       - Cloud Storage: cookbooks/cloud_storage.md
       - Task-specific Serializers: cookbooks/task_serializer.md
-      - Web Scraping: cookbooks/web_scraping.md
-      - ML Pipelines: cookbooks/ml_pipelines.md
-      - Web Applications (FastAPI): cookbooks/web_apps.md
-      - LLM Ecosystem: cookbooks/llm_apps.md
-      - Testing: cookbooks/testing.md
-  - User Guides:
-      - Caching Strategy: guides/caching.md
-      - Data Serialization: guides/serialization.md
-      - Data Lifecycle: guides/lifecycle.md
-      - Custom Backends (DI): guides/custom_backend.md
-      - Rate Limiting: guides/rate_limiting.md
-      - CLI & Dashboard: guides/cli.md
   - Reference:
       - CacheManager: reference/cache.md
       - CacheKey: reference/cachekey.md
@@ -87,8 +94,11 @@ nav:
       - Limiter: reference/limiter.md
       - Maintenance Service: reference/maintenance.md
       - Serializer: reference/serializer.md
+      - Restore: reference/restore.md
       - Storage: reference/storage.md
       - Types: reference/types.md
   - Topics:
+      - Design Decisions: design_decisions.md
       - Philosophy: philosophy.md
+      - Roadmap: ROADMAP.md
       - Architecture: quality_report.md

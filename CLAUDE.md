@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`beautyspot` is a Python OSS library that transparently caches function execution results and accelerates re-execution of complex data pipelines and ML experiments. Published on PyPI as `beautyspot`.
+`beautyspot` is a Python OSS library: a persistent, pickle-free cache plus rate limiter for expensive function calls, focused on LLM / external API calls. Priorities, in order: correctness (never a wrong cache hit) > safety > visibility > ease of use > speed. Published on PyPI as `beautyspot`.
 
 - **Python**: >=3.12 | **Package manager**: `uv` | **Build**: `hatchling` + `hatch-vcs`
 - **Public entry point**: `bs.Spot(...)` — factory function that wires all components via DI
@@ -37,6 +37,7 @@ core.Spot [core.py]          ← Main caching engine
     ├── cache           CacheManager        (CRUD + Thundering Herd protection)
     ├── db              TaskDBBase          (metadata + cache lookup; default: SQLiteTaskDB)
     ├── serializer      SerializerProtocol  (default: MsgpackSerializer)
+    ├── restore         Restorer            (return-annotation driven type restoration)
     ├── storage_backend BlobStorageBase     (default: LocalStorage; also S3Storage)
     ├── storage_policy  StoragePolicyProtocol
     ├── limiter         LimiterProtocol     (default: TokenBucket, GCRA algorithm)
@@ -47,8 +48,14 @@ core.Spot [core.py]          ← Main caching engine
 ### Key Design Principles
 
 - **DI Everywhere**: All components are protocols/interfaces. `__init__.py:Spot()` is the **only** place that wires defaults. Never instantiate `core.Spot` directly.
-- **Non-blocking Persistence**: `wait=True` (default) saves on calling thread. `wait=False` submits to `ThreadPoolExecutor`, flushed on `with spot:` exit. Background failures log at ERROR, never raise.
-- **Cache Key Stability**: Function `__name__` + `version=` string define cache identity. `kwargs` order is irrelevant (sorted before hashing). Use `keygen=KeyGen.ignore("verbose")` to exclude args.
+- **Non-blocking Persistence**: `save_sync=True` (default) saves on calling thread. `save_sync=False` submits to `ThreadPoolExecutor`, flushed on `with spot:` exit. Background failures log at ERROR, never raise.
+- **Cache Key Stability**: Function `module.qualname` + `version=` string define cache identity (function bodies are NOT hashed; lambdas get a bytecode digest). `kwargs` order is irrelevant (sorted before hashing). Use `keygen=KeyGen.ignore("verbose")` to exclude args.
+- **Fail-closed Keys**: Never fall back to `str()`/`repr()` for cache keys. Values that cannot be identified raise `KeyGenerationError`; the call bypasses the cache with `CacheBypassWarning` (or raises when `strict_keys=True`). A wrong cache hit is the worst possible failure — see `docs/design_decisions.md` (ADR-055/056).
+- **Signature-bound Keys**: The default key binds arguments to the function signature and applies defaults (`f(3)` ≡ `f(x=3)`). Bind failures raise `ArgumentBindingError` internally and the function is called directly so Python's own `TypeError` surfaces (ADR-059).
+- **Data-only Results, Annotation-driven Restore**: Results are stored as plain MessagePack data (pydantic v2 / dataclass / Enum / set are encoded without registration; **no class path is ever stored**). `restore.Restorer` rebuilds the type named by the function's return annotation; ambiguous unions are not restored. A restore failure on a hit is treated as a cache miss.
+- **First Call ≡ Cache Hit**: The value returned on a miss is `restorer(loads(dumps(result)))`, so callers see the same value with or without a cache entry. Keep this invariant when touching `_execute_sync` / `_execute_async` / the stream engines.
+- **Streaming**: Generator / async-generator functions are marked as streams (`_execute_stream_sync` / `_execute_stream_async`): pass items through, save only on normal completion, replay on hit, never save partial streams, no Thundering-Herd de-duplication (ADR-060).
+- **Ease over Customization**: Defaults must work with zero configuration (indefinite retention, size-based blob routing). DI stays available but is documented as advanced; do not add required configuration.
 - **Context Manager**: `with spot:` waits for pending background saves but does NOT shut down the executor — the instance is reusable.
 
 ## Testing
@@ -110,19 +117,35 @@ def test_cache(tmp_path):
 3. Use `rich` Console/Table/Panel for output
 4. Tests: `tests/integration/cli/`
 
+### Updating the bundled agent skill
+
+The user-facing skill lives in `src/beautyspot/skills/beautyspot/` (shipped in the wheel, installed by `beautyspot skill install`, exposed as a Claude Code plugin via `.claude-plugin/`). It is separate from the development skills under `.claude/skills/`.
+
+1. Any change to public behaviour, options or deprecations must be reflected in `SKILL.md` / `reference.md`
+2. Runnable examples use ```` ```python ```` fences (executed by `tests/scenarios/test_agent_skill.py`); illustrative fragments use ```` ```py ````
+3. Keep `SKILL.md` under 500 lines; put detail in `reference.md`
+4. `claude plugin validate .` checks the manifests
+
+### Documentation
+
+README python blocks are executed by `tests/scenarios/test_readme_examples.py`. User docs are in `docs/` (MkDocs); when behaviour changes, update README, the relevant guide, `docs/design_decisions.md` and `CHANGELOG.md` together.
+
 ## Deprecations
 
 | Old | New | Status |
 |---|---|---|
 | `input_key_fn` | `keygen` | DeprecationWarning at decoration time |
-| `@task` | `@mark` | Alias maintained |
-| `Project` | `Spot` | Alias maintained |
+| `@task` | `@mark` | Removed (no alias exists) |
+| `Project` | `Spot` | Removed (no alias exists) |
 | `run()` | `@mark` / `cached_run()` | Removed in v2.0 |
 | `eviction_rate` | `gc_probability` | DeprecationWarning via `_resolve_renamed` |
 | `tpm` | `tokens_per_minute` | DeprecationWarning via `_resolve_renamed` |
 | `drain_timeout` | `flush_timeout` | DeprecationWarning via `_resolve_renamed` |
 | `drain_poll_interval` | `flush_poll_interval` | DeprecationWarning via `_resolve_renamed` |
 | `on_background_error` | `on_save_error` | DeprecationWarning via `_resolve_renamed` |
+| `default_wait` (factory) | `save_sync` | DeprecationWarning via `_resolve_renamed` |
+| `mark(wait=)` / `shutdown(wait=)` | `save_sync` | DeprecationWarning |
+| `blob_warning_threshold` (factory) | `blob_threshold` | DeprecationWarning via `_resolve_renamed` |
 
 ## Specification-Driven Development
 
@@ -134,5 +157,6 @@ Respond in Japanese. When proposing architectural changes, present alternatives 
 
 ## Additional Context
 
+- `docs/design_decisions.md` — User-facing summary of key design decisions and their tradeoffs (keep in sync with ADRs in `specification/adrs/`)
 - `.claude/REVIEW.md` — Known design concerns (DC-1 through DC-10)
 - `AGENTS.md` — Agent behavior guidelines and coding rules

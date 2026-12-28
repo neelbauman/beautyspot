@@ -1,133 +1,176 @@
-# Data Serialization & Registry
+# 戻り値の保存と復元
 
-`beautyspot` におけるデータの変換処理には、明確に異なる2つの役割があります。ここを混同しないことが、正しくライブラリを使いこなすコツです。
+関数の戻り値は、[MessagePack](https://msgpack.org/) 形式でディスクに保存されます。
+このページでは、どんな値を保存できるか、キャッシュから何が返るかを説明します。
 
-1.  **Cache Key Generation (Input):** 関数の「引数」をハッシュ化し、キャッシュの **ID (Key)** を決める。
-2.  **Result Serialization (Output):** 関数の「戻り値」をバイナリ化し、DBやストレージに **保存 (Persist)** する。
+!!! note "引数と戻り値は別の話です"
+    * **引数**は、キャッシュの**キー**を作るために使われます → [キャッシュキーの仕組み](caching.md)
+    * **戻り値**は、ディスクに**保存**されます → このページ
 
-このページでは、後者の「戻り値の保存」について解説します。
+## 設定なしで保存できる値
 
-## Input vs Output の違い
+| 種類 | 例 | 保存される形 |
+|---|---|---|
+| 基本型 | `None`, `bool`, `int`, `float`, `str`, `bytes` | そのまま |
+| コンテナ | `list`, `dict`（キーは文字列以外も可） | そのまま |
+| タプル・集合 | `tuple`, `set`, `frozenset` | リスト |
+| pydantic モデル（v2） | SDK の応答オブジェクトなど | フィールドの dict |
+| dataclass | 自作のデータ型 | フィールドの dict |
+| `Enum` | | 値（`.value`） |
+| `NamedTuple` | | リスト |
 
-| 機能 | 対象 | 役割 | 設定方法 |
-| :--- | :--- | :--- | :--- |
-| **KeyGen** | **引数 (Inputs)** | 「前回と同じ入力か？」を判定する | `input_key_fn=...` <br> (ローカル設定) |
-| **Registry** | **戻り値 (Outputs)** | データをディスクに保存・復元する | `spot.register(...)` <br> (グローバル設定) |
+これらを自由に入れ子にできます（`list[Answer]`、`dict[str, tuple[int, Answer]]` など）。
 
-```mermaid
-graph LR
-    subgraph "Input Flow (KeyGen)"
-    A[Arguments] --> B{Canonicalize}
-    B --> C[SHA-256 Hash]
-    C --> D[Cache Key]
-    end
+保存されるのは**データだけ**です。クラスの名前や場所は保存しません。そのため、クラスを別のモジュールへ移動したり改名したりしても、過去のキャッシュを読めます。また、キャッシュを読み込むことで任意のコードが実行されることもありません（[pickle を使わない理由](../design_decisions.md#pickle)）。
 
-    subgraph "Output Flow (Registry)"
-    E[Return Value] --> F{Serializer}
-    F --> G[Msgpack Bytes]
-    G --> H[Storage / DB]
-    end
+## 戻り値の型を書くと、その型で返ります
 
+保存されたデータをどの型に戻すかは、**関数の戻り値アノテーション**で決まります。
+
+```python
+from pydantic import BaseModel
+import beautyspot as bs
+
+spot = bs.Spot("my_app")
+
+class Answer(BaseModel):
+    text: str
+    tokens: int
+
+@spot.mark
+def ask(prompt: str) -> Answer:
+    return Answer(text="...", tokens=42)
+
+ask("hi")   # Answer(text='...', tokens=42)
+ask("hi")   # Answer(text='...', tokens=42)  ← キャッシュから復元
 ```
 
-## 標準のシリアライズ (Msgpack)
+復元できるアノテーションは次のとおりです。
 
-`beautyspot` はデフォルトで **Msgpack** を使用しています。以下の型は設定なしで保存・復元が可能です。
+| アノテーション | 復元される型 |
+|---|---|
+| pydantic モデル / dataclass / `NamedTuple` / `Enum` | そのクラス |
+| `tuple[int, str]`, `tuple[int, ...]` | タプル |
+| `set[T]`, `frozenset[T]` | 集合 |
+| `list[T]`, `dict[K, V]` | 要素を `T` / `V` として復元 |
+| `T | None`（`Optional[T]`） | `None` または `T` |
+| `Iterator[T]`, `AsyncIterator[T]` など | 各要素を `T` として復元（[ストリーミング](streaming.md)） |
 
-* Python プリミティブ (`int`, `float`, `str`, `bool`, `bytes`, `None`)
-* コレクション (`dict`, `list`, `tuple`)
+### アノテーションが無い場合
 
+戻り値の型を書いていない関数では、保存された形のまま（dict やリスト）で返ります。
 
-## カスタム型の登録 (`spot.register`)
+```python
+@spot.mark
+def ask(prompt: str):                # アノテーションなし
+    return Answer(text="...", tokens=42)
 
-独自のクラスや、標準でサポートされていない型を戻り値として返したい場合、`register` デコレータを使います。
+ask("hi")   # {'text': '...', 'tokens': 42}   ← 初回から dict
+ask("hi")   # {'text': '...', 'tokens': 42}
+```
 
-**Point:** `dict` や `list` など、Msgpackで扱える基本的な型を返せば、`beautyspot` が自動的にバイナリへ変換（パック）します。
+## 初回も 2 回目以降も、同じ値が返ります
 
-### 基本的な使い方
+上の例で、**初回から** dict が返っていることに注目してください。
 
-クラス定義にデコレータを添えるだけです。
+`beautyspot` は、関数を実行した直後に結果を保存形式へ変換し、**そこから復元した値**を呼び出し元へ返します。つまり、呼び出し元が受け取る値は、初回も 2 回目以降も同じです。
+
+これは「1 回目は動くのに、2 回目（キャッシュヒット時）だけ壊れる」という、キャッシュに特有の不具合を防ぐためです。たとえば、アノテーションなしでタプルを返す関数は、初回からリストを返します。キャッシュの有無で動作が変わることはありません。
+
+型付きで受け取りたい場合は、戻り値のアノテーションを書いてください。
+
+!!! note "返される値は、関数が返したオブジェクトとは別のものです"
+    呼び出し元が受け取るのは復元されたコピーです。関数の中で保持しているオブジェクトと、同一（`is`）ではありません。
+    また、pydantic モデルの private 属性や、dataclass のフィールドではない属性は保存されません。
+
+## 復元できないとき
+
+| 状況 | 動作 |
+|---|---|
+| クラスの定義を変えて、保存済みのデータと合わなくなった | そのエントリはキャッシュミスとして扱われ、関数が再実行されます（WARNING ログ） |
+| アノテーションが `A | B` のように、どちらに戻すか決められない | 復元せず、dict やリストのまま返します（初回から一貫して。WARNING ログが 1 度出ます） |
+| 保存できない値を返した | `SerializationError`（次節） |
+
+!!! tip "フィールドを追加したとき"
+    必須のフィールドを追加すると、古いエントリは復元に失敗し、再実行されます。既定値のあるフィールドを追加した場合は、古いエントリも既定値で復元されます。
+    意味が変わる変更をしたときは、`version` を上げて明示的に無効化するのが確実です。
+
+## 保存できない値
+
+上記以外の型（NumPy 配列、DataFrame、独自のクラスなど）を返すと、`SerializationError` になります。
+
+```text
+SerializationError: Object of type 'ndarray' is not serializable.
+Value: [0 1 2]...
+Hint: dataclasses, pydantic models, enums and sets are supported out of the box. For other types, use `spot.register(...)`.
+```
+
+* `save_sync=True`（既定）: 例外が送出されます。関数は実行済みですが、結果は保存されていません。
+* `save_sync=False`: 関数の結果はそのまま返り、保存の失敗が ERROR ログと `on_save_error` で通知されます。
+
+対処は、次のいずれかです。
+
+1. **dataclass や pydantic モデルに変換して返す**（推奨）。保存形式がコードから見て明確になります。
+2. **変換方法を登録する**（次節）。
+
+## 変換方法を登録する (`spot.register_type`)
+
+NumPy 配列のように、自分で定義していない型を保存したい場合は、バイト列または基本型への変換方法を登録します。
+
+```python
+import io
+import numpy as np
+
+def encode_ndarray(arr: np.ndarray) -> bytes:
+    with io.BytesIO() as f:
+        np.save(f, arr, allow_pickle=False)
+        return f.getvalue()
+
+def decode_ndarray(data: bytes) -> np.ndarray:
+    with io.BytesIO(data) as f:
+        return np.load(f, allow_pickle=False)
+
+spot.register_type(np.ndarray, code=20, encoder=encode_ndarray, decoder=decode_ndarray)
+```
+
+* `code` は 0〜127 の整数で、Spot の中で一意である必要があります。**一度使った番号を別の型に付け替えないでください**（過去のキャッシュが別の型として読まれます）。
+* `encoder` は、バイト列か、上の表にある保存可能な値（dict など）を返します。
+* 登録した型は、戻り値アノテーションが無くても元の型で復元されます。
+* 登録した型は、組み込みの変換（dataclass / pydantic など）より優先されます。
+
+自作のクラスには、デコレータ形式も使えます。
 
 ```python
 @spot.register(
-    code=10,  # 0-127 の間でユニークなIDを指定
-    encoder=lambda obj: obj.to_dict(),          # Object -> Dict (or any serializable)
-    decoder=lambda data: MyClass.from_dict(data) # Dict -> Object
+    code=21,
+    encoder=lambda obj: {"x": obj.x, "y": obj.y},
+    decoder=lambda data: Point(data["x"], data["y"]),
 )
-class MyClass:
+class Point:
     def __init__(self, x, y):
         self.x = x
         self.y = y
-
-    def to_dict(self):
-        # 単に辞書を返すだけ！
-        return {"x": self.x, "y": self.y}
-
-    @staticmethod
-    def from_dict(data):
-        # data は自動的に unpack された状態で渡されます
-        return MyClass(data["x"], data["y"])
 ```
 
-### 既存のライブラリ型を登録する
+pandas の DataFrame を Parquet で保存する例は [Custom Types](../cookbooks/custom_types.md) にあります。
 
-自分で定義していないクラス（例: `numpy.ndarray`）を登録する場合は、`spot.register_type` 関数を使用します。
+## 大きな結果の保存先
 
-```python
-import numpy as np
-import io
+結果は、サイズに応じて自動的に保存先が決まります。
 
-def encode_numpy(arr):
-    # メモリ上のバイナリとして書き出し
-    with io.BytesIO() as f:
-        np.save(f, arr)
-        return f.getvalue()
+| サイズ | 保存先 |
+|---|---|
+| 1 MiB 以下 | SQLite のデータベース内 |
+| 1 MiB を超える | blob ストレージ（既定では `.beautyspot/blobs/<name>/` のファイル） |
 
-def decode_numpy(data):
-    with io.BytesIO(data) as f:
-        return np.load(f)
+しきい値は `bs.Spot(..., blob_threshold=...)`（バイト数）で変更できます。常にどちらかに固定したい場合は、`save_blob=True` / `save_blob=False` を `bs.Spot(...)` または `@spot.mark(...)` に指定します。
 
-# アプリケーション起動時に登録
-spot.register_type(
-    type_=np.ndarray,
-    code=20,
-    encoder=encode_numpy,
-    decoder=decode_numpy
-)
+## 関数ごとにシリアライザを差し替える（上級者向け）
 
-```
+`mark` や `cached_run` の `serializer` 引数に、`dumps(obj) -> bytes` と `loads(data) -> obj` を持つオブジェクトを渡すと、その関数だけ別のシリアライザを使えます。特定の関数でしか使わない型を、Spot 全体に登録せずに扱いたい場合に使います（[Task-specific Serializers](../cookbooks/task_serializer.md)）。
 
-## タスク単位でのシリアライザの上書き (Advanced)
-
-通常、`@spot.register` で登録した設定はワークスペース全体で共有されますが、特定のタスクでのみ異なるシリアライズ挙動をさせたい場合があります。
-`mark` や `cached_run` の `serializer` 引数に、`SerializerProtocol` を満たすオブジェクト（`MsgpackSerializer` のインスタンスなど）を渡すことで、その実行コンテキストのシリアライザを上書きできます。
-
-これを利用すると、以下のようなケースに対応できます。
-
-1.  **一時的な型登録:** グローバル環境を汚さずに、特定のタスク専用のカスタム型を登録する。
-2.  **Pickleの利用:** Msgpackではどうしても扱えないオブジェクトに対し、標準の `pickle` を使用する（※セキュリティリスクと互換性に注意）。
-
-```python
-import pickle
-
-class PickleSerializer:
-    def dumps(self, obj) -> bytes:
-        return pickle.dumps(obj)
-    
-    def loads(self, data) -> Any:
-        return pickle.loads(data)
-
-# このタスクだけ Pickle を使用して保存・復元される
-@spot.mark(serializer=PickleSerializer())
-def complex_task():
-    ...
-```
-
-## よくある間違い
-
-!!! warning "引数にカスタム型を渡す場合"
-関数の **引数** としてカスタム型を渡すだけであれば、`register` は **不要** です。
-`KeyGen` はオブジェクトの内部構造（`__dict__`など）を自動的に検査してハッシュを作るからです。
-
-`register` が必要なのは、あくまでそのオブジェクトを **「キャッシュとして保存（永続化）」** したい場合のみです。
-
+!!! danger "pickle ベースのシリアライザを使うと、安全性の保証は失われます"
+    pickle のデータは、読み込むだけで任意のコードを実行できます。pickle ベースのシリアライザを使う関数については、
+    「キャッシュを読んでもコードは実行されない」という `beautyspot` の保証は適用されません。
+    キャッシュの保存先（ディレクトリやバケット）に書き込めるのが自分だけである場合に限って使用してください。
+    また、クラスの移動・改名やライブラリの更新で、過去のキャッシュが読めなくなることがあります。

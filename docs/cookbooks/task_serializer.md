@@ -1,4 +1,4 @@
-## 🔧 . Ad-hoc Type Registration (Per-Task Serializer)
+# 🔧 Ad-hoc Type Registration (Per-Task Serializer)
 
 特定のタスクでしか使わない特殊な型がある場合、グローバルな `spot` インスタンスに登録するのではなく、**そのタスク専用のシリアライザ** を作成して渡すことができます。
 これにより、他のタスクへの副作用（汚染）を防ぎながら、柔軟な型登録が可能になります。
@@ -22,7 +22,7 @@ class MySpecialObject:
 
 # 2. ローカルなシリアライザに型を登録
 local_serializer.register(
-    type_=MySpecialObject,
+    type_class=MySpecialObject,
     code=100,  # このコード値はこのシリアライザ内でのみ有効です
     encoder=lambda obj: {"data": obj.data},
     decoder=lambda d: MySpecialObject(d["data"])
