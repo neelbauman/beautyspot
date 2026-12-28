@@ -9,6 +9,7 @@
 * pydantic モデル（v2）
 * dataclass
 * `Enum`、`NamedTuple`、`tuple`、`set`、`frozenset`
+* NumPy 配列、pandas の DataFrame / Series（`pip install "beautyspot[data]"`）
 
 ```python
 from dataclasses import dataclass
@@ -28,56 +29,39 @@ def analyze(text: str) -> Result:
 
 詳しくは [戻り値の保存と復元](../guides/serialization.md) を参照してください。以降は、それ以外の型を扱う方法です。
 
-## NumPy 配列
+## NumPy 配列・pandas DataFrame
 
-```python
-import io
+登録は要りません。そのまま返せます。
+
+```py
 import numpy as np
-
-def encode_ndarray(arr: np.ndarray) -> bytes:
-    with io.BytesIO() as f:
-        np.save(f, arr, allow_pickle=False)
-        return f.getvalue()
-
-def decode_ndarray(data: bytes) -> np.ndarray:
-    with io.BytesIO(data) as f:
-        return np.load(f, allow_pickle=False)
-
-spot.register_type(np.ndarray, code=20, encoder=encode_ndarray, decoder=decode_ndarray)
+import pandas as pd
 
 @spot.mark
 def embed_all(texts: list[str]) -> np.ndarray:
     ...
-```
-
-!!! warning "`allow_pickle=False` を指定してください"
-    `np.load` は、既定の設定によっては pickle を読み込みます。`allow_pickle=False` を明示することで、「キャッシュを読んでもコードは実行されない」という性質を保てます。
-
-## pandas DataFrame
-
-Parquet 形式で保存します（`pyarrow` が必要です）。
-
-```python
-import io
-import pandas as pd
-
-def encode_df(df: pd.DataFrame) -> bytes:
-    with io.BytesIO() as f:
-        df.to_parquet(f)
-        return f.getvalue()
-
-def decode_df(data: bytes) -> pd.DataFrame:
-    with io.BytesIO(data) as f:
-        return pd.read_parquet(f)
-
-spot.register_type(pd.DataFrame, code=21, encoder=encode_df, decoder=decode_df)
 
 @spot.mark
 def load_and_clean(csv_path: str) -> pd.DataFrame:
     ...
 ```
 
-1 MiB を超える結果は、自動的に blob ストレージ（ファイル）に保存されます。
+dtype・形状・インデックスは保たれます。1 MiB を超える結果は、自動的に blob ストレージ（ファイル）に保存されます。保存できない配列（object 型など）については、[配列と表データ](../guides/serialization.md#arrays-and-dataframes) を参照してください。
+
+!!! note "以前のバージョンで `register_type` を使っていた場合"
+    `np.ndarray` や `pd.DataFrame` を登録しているコードは、そのまま動きます（登録が優先されます）。登録を外すと保存形式が変わるため、既存のエントリは 1 度だけ再実行されます。
+
+## 標準ライブラリの型
+
+`Decimal` や `datetime` のように、文字列との相互変換がある型は 1 行で登録できます。
+
+```python
+from datetime import datetime
+from decimal import Decimal
+
+spot.register_type(Decimal, code=20, encoder=str, decoder=Decimal)
+spot.register_type(datetime, code=21, encoder=datetime.isoformat, decoder=datetime.fromisoformat)
+```
 
 ## 自作のクラス
 
@@ -96,7 +80,7 @@ class Report:
 
 ## `code` の決め方
 
-* 0〜127 の整数で、Spot の中で重複しないようにします。
+* 0〜119 の整数で、Spot の中で重複しないようにします（120〜127 は beautyspot が予約しています）。
 * **一度使った番号を、別の型に付け替えないでください。** 過去のキャッシュが、別の型として読まれてしまいます。型を廃止した場合も、その番号は欠番にします。
 * アプリケーションの起動時に、キャッシュを読む前に登録してください。未登録の状態で読み出すと、そのエントリは復元できません。
 

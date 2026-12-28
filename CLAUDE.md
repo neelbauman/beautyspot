@@ -56,6 +56,7 @@ core.Spot [core.py]          ← Main caching engine
 - **First Call ≡ Cache Hit**: The value returned on a miss is `restorer(loads(dumps(result)))`, so callers see the same value with or without a cache entry. Keep this invariant when touching `_execute_sync` / `_execute_async` / the stream engines.
 - **Streaming**: Generator / async-generator functions are marked as streams (`_execute_stream_sync` / `_execute_stream_async`): pass items through, save only on normal completion, replay on hit, never save partial streams, no Thundering-Herd de-duplication (ADR-060).
 - **Ease over Customization**: Defaults must work with zero configuration (indefinite retention, size-based blob routing). DI stays available but is documented as advanced; do not add required configuration.
+- **Minimal Dependencies**: The only required dependency is `msgpack` (ADR-061). Everything else is an extra (`data`, `s3`, `dashboard`) and must be imported lazily. numpy / pandas / pyarrow are referenced only when such a value is stored or restored (`_data.py`, ADR-062; ext codes 120-127 are reserved).
 - **Context Manager**: `with spot:` waits for pending background saves but does NOT shut down the executor — the instance is reusable.
 
 ## Testing
@@ -112,10 +113,13 @@ def test_cache(tmp_path):
 
 ### Adding a new CLI command
 
-1. Add `@app.command("name")` in `cli.py`
-2. Use `get_service(db_path)` to get a `MaintenanceService`
-3. Use `rich` Console/Table/Panel for output
-4. Tests: `tests/integration/cli/`
+The CLI is standard library only (`argparse`, ADR-061). Do not add third-party imports to `cli.py`.
+
+1. Write `_cmd_<name>(args) -> int` in `cli.py` (return the exit code; raise `CliError` for user-facing errors)
+2. Register it in `_build_parser()` with `add("name", _cmd_<name>, "summary")`
+3. Use `get_service(db_path)` to get a `MaintenanceService`
+4. Print results with `_out` / `_print_table` (stdout); errors go to stderr via `CliError`
+5. Tests: `tests/integration/cli/` (use `CliRunner` from `tests/cli_runner.py`)
 
 ### Updating the bundled agent skill
 

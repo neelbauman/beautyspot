@@ -18,8 +18,10 @@
 | dataclass | 自作のデータ型 | フィールドの dict |
 | `Enum` | | 値（`.value`） |
 | `NamedTuple` | | リスト |
+| NumPy 配列 | `np.ndarray`（埋め込みベクトルなど） | `.npy` 形式のバイナリ |
+| pandas | `DataFrame`、`Series` | Arrow 形式のバイナリ |
 
-これらを自由に入れ子にできます（`list[Answer]`、`dict[str, tuple[int, Answer]]` など）。
+これらを自由に入れ子にできます（`list[Answer]`、`dict[str, tuple[int, Answer]]`、配列をフィールドに持つ dataclass など）。
 
 保存されるのは**データだけ**です。クラスの名前や場所は保存しません。そのため、クラスを別のモジュールへ移動したり改名したりしても、過去のキャッシュを読めます。また、キャッシュを読み込むことで任意のコードが実行されることもありません（[pickle を使わない理由](../design_decisions.md#pickle)）。
 
@@ -95,14 +97,54 @@ ask("hi")   # {'text': '...', 'tokens': 42}
     必須のフィールドを追加すると、古いエントリは復元に失敗し、再実行されます。既定値のあるフィールドを追加した場合は、古いエントリも既定値で復元されます。
     意味が変わる変更をしたときは、`version` を上げて明示的に無効化するのが確実です。
 
+## 配列と表データ { #arrays-and-dataframes }
+
+NumPy 配列と pandas の DataFrame / Series も、登録なしでそのまま返せます。
+
+```py
+import numpy as np
+import pandas as pd
+
+@spot.mark
+def embed(texts: list[str]) -> np.ndarray:
+    return embedding_model.encode(texts)      # dtype と形状を保って保存されます
+
+@spot.mark
+def fetch_prices(symbol: str) -> pd.DataFrame:
+    return api.history(symbol)                # インデックスや列の型も保たれます
+```
+
+必要なライブラリは、次の extra でまとめて入ります。
+
+```bash
+pip install "beautyspot[data]"   # numpy, pandas, pyarrow
+```
+
+| 値 | 保存形式 | 必要なライブラリ |
+|---|---|---|
+| `np.ndarray` | `.npy`（pickle なし） | numpy |
+| `pd.DataFrame`、`pd.Series` | Arrow IPC | pandas、pyarrow |
+
+* **忠実に復元されます。** 配列の dtype・形状、DataFrame の列の型・インデックス（MultiIndex を含む）・タイムゾーン・カテゴリ、Series の名前が保たれます。
+* **NumPy のスカラーは Python の値になります。** `np.int64(3)` は `3`、`np.float32(0.5)` は `0.5` として返ります（初回から一貫して）。
+* **忠実に保存できない値は、保存を拒否します。** 次の値を返すと `SerializationError` になります。黙って変形した値を保存することはありません。
+    * object 型の配列（`np.array([1, "a"], dtype=object)`）
+    * ndarray の派生型（`MaskedArray` など。マスクが失われるため。`np.asarray(...)` で変換すれば保存できます）
+    * 型の混在した列や、重複した列名を持つ DataFrame
+* **`DataFrame.attrs` は保存されません。**
+* **pyarrow が無い環境で DataFrame を返すと、**インストール方法を示す `SerializationError` になります。配列だけなら numpy があれば足ります。
+* **保存したときのライブラリが無い環境で読むと、**そのエントリはキャッシュミスとして扱われ、関数が再実行されます。
+
+配列や表データの保存形式も「データ」だけです。形式を表す番号とバイナリを保存し、クラスの名前や場所は保存しません。
+
 ## 保存できない値
 
-上記以外の型（NumPy 配列、DataFrame、独自のクラスなど）を返すと、`SerializationError` になります。
+上記以外の型（`Decimal`、`datetime`、独自のクラスなど）を返すと、`SerializationError` になります。
 
 ```text
-SerializationError: Object of type 'ndarray' is not serializable.
-Value: [0 1 2]...
-Hint: dataclasses, pydantic models, enums and sets are supported out of the box. For other types, use `spot.register(...)`.
+SerializationError: Object of type 'Decimal' is not serializable.
+Value: 19.99...
+Hint: dataclasses, pydantic models, enums, sets, numpy arrays and pandas DataFrames are supported out of the box. For other types, use `spot.register(...)`.
 ```
 
 * `save_sync=True`（既定）: 例外が送出されます。関数は実行済みですが、結果は保存されていません。
@@ -115,28 +157,18 @@ Hint: dataclasses, pydantic models, enums and sets are supported out of the box.
 
 ## 変換方法を登録する (`spot.register_type`)
 
-NumPy 配列のように、自分で定義していない型を保存したい場合は、バイト列または基本型への変換方法を登録します。
+`Decimal` のように、自分で定義していない型を保存したい場合は、バイト列または基本型への変換方法を登録します。
 
 ```python
-import io
-import numpy as np
+from decimal import Decimal
 
-def encode_ndarray(arr: np.ndarray) -> bytes:
-    with io.BytesIO() as f:
-        np.save(f, arr, allow_pickle=False)
-        return f.getvalue()
-
-def decode_ndarray(data: bytes) -> np.ndarray:
-    with io.BytesIO(data) as f:
-        return np.load(f, allow_pickle=False)
-
-spot.register_type(np.ndarray, code=20, encoder=encode_ndarray, decoder=decode_ndarray)
+spot.register_type(Decimal, code=20, encoder=str, decoder=Decimal)
 ```
 
-* `code` は 0〜127 の整数で、Spot の中で一意である必要があります。**一度使った番号を別の型に付け替えないでください**（過去のキャッシュが別の型として読まれます）。
+* `code` は 0〜119 の整数で、Spot の中で一意である必要があります（120〜127 は、配列・表データの組み込み形式のために予約されています）。**一度使った番号を別の型に付け替えないでください**（過去のキャッシュが別の型として読まれます）。
 * `encoder` は、バイト列か、上の表にある保存可能な値（dict など）を返します。
 * 登録した型は、戻り値アノテーションが無くても元の型で復元されます。
-* 登録した型は、組み込みの変換（dataclass / pydantic など）より優先されます。
+* 登録した型は、組み込みの変換（dataclass / pydantic / NumPy 配列 / DataFrame など）より優先されます。
 
 自作のクラスには、デコレータ形式も使えます。
 
@@ -152,7 +184,7 @@ class Point:
         self.y = y
 ```
 
-pandas の DataFrame を Parquet で保存する例は [Custom Types](../cookbooks/custom_types.md) にあります。
+ほかの例は [Custom Types](../cookbooks/custom_types.md) にあります。
 
 ## 大きな結果の保存先
 

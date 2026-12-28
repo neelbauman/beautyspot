@@ -1,9 +1,10 @@
 # CLI & Dashboard
 
-`beautyspot` コマンドで、保存された結果の確認と整理ができます。
+`beautyspot` コマンドで、保存された結果の確認と整理ができます。`pip install beautyspot` だけで、追加のライブラリなしに使えます（ダッシュボードを除く）。
 
 ```bash
 beautyspot --help
+beautyspot <command> --help
 ```
 
 多くのコマンドは、最初の引数にデータベースファイルのパスを取ります。`bs.Spot("my_app")` で作成した場合、パスは `.beautyspot/my_app.db` です。
@@ -18,6 +19,16 @@ beautyspot list .beautyspot/my_app.db             # 保存された結果の一�
 beautyspot list .beautyspot/my_app.db -n 100      # 件数を指定
 beautyspot list .beautyspot/my_app.db --func ask_llm   # 関数で絞り込む
 ```
+
+```text
+beautyspot Tasks (2 records)
+Function     Cache Key  Input ID                 Version  Type         Content  Updated              Expires
+-----------  ---------  -----------------------  -------  -----------  -------  -------------------  -------
+app.ask_llm  0eba925a   f15e721a3790a6a12a07...  v1       DIRECT_BLOB  -        2026-12-28 15:06:41  -
+app.ask_llm  5d911f6d   73d60b862a8887ce2297...  v1       DIRECT_BLOB  -        2026-12-28 15:06:41  -
+```
+
+日時はローカル時刻です。`Type` は保存先（`DIRECT_BLOB`: データベース内、`FILE`: blob ストレージ）を表します。
 
 ### `show` — 1 件の詳細
 
@@ -113,8 +124,25 @@ beautyspot skill show        # スキルの内容を標準出力に表示
 
 詳しくは [Coding Agent との連携](agent_skill.md) を参照してください。
 
+## スクリプトから使う
+
+* **出力先:** 結果は標準出力に、エラーメッセージは標準エラー出力に書かれます。
+* **形式:** 表は桁を揃えたプレーンテキストです。`grep` や `awk` でそのまま扱えます。色は、出力先が端末のときだけ付きます（環境変数 `NO_COLOR` で無効にできます）。
+* **確認の省略:** 削除系のコマンドは `--force` で確認を省略できます。入力が得られない場合（パイプや CI）は「いいえ」として扱われ、何も削除しません。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 成功（確認での中止、対象なしを含む） |
+| 1 | エラー（データベースが無い、キーが見つからない、など） |
+| 2 | 使い方の誤り（未知のオプション、必須の引数の不足） |
+
+```bash
+# 例: 特定の関数のキャッシュキー（先頭 8 桁）を取り出す
+beautyspot list .beautyspot/my_app.db --func ask_llm | awk 'NR>3 {print $2}'
+```
+
 ## その他
 
 ```bash
-beautyspot version           # バージョンを表示
+beautyspot version           # バージョンを表示（beautyspot --version でも可）
 ```

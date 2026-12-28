@@ -3,24 +3,23 @@
 前処理や学習のように、各ステップに時間がかかるパイプラインで、中間結果をキャッシュするパターンです。
 
 !!! note "このレシピの位置づけ"
-    `beautyspot` の主な対象は、LLM や外部 API の呼び出しです。データ処理のパイプラインにも使えますが、
-    NumPy 配列や DataFrame を結果として保存するには、変換方法の登録が必要です（[Custom Types](custom_types.md)）。
+    `beautyspot` の主な対象は、LLM や外部 API の呼び出しです。データ処理のパイプラインにも使えます。
+    NumPy 配列や DataFrame を結果として保存するには、`pip install "beautyspot[data]"` でライブラリを入れてください
+    （[配列と表データ](../guides/serialization.md#arrays-and-dataframes)）。
 
-```python
+```py
 import beautyspot as bs
+import pandas as pd
 
 spot = bs.Spot("ml_pipeline", save_sync=False)
 
-# NumPy 配列 / DataFrame の変換方法を登録しておく（Custom Types を参照）
-# spot.register_type(np.ndarray, code=20, encoder=..., decoder=...)
-
 @spot.mark(version="v1", keygen=bs.KeyGen.path_stat("raw_path"))
-def preprocess(raw_path: str):
+def preprocess(raw_path: str) -> pd.DataFrame:
     # 巨大な特徴量の生成
     return features
 
 @spot.mark(version="v1")
-def train(features, learning_rate: float = 0.01):
+def train(features: pd.DataFrame, learning_rate: float = 0.01) -> dict:
     # 学習
     return metrics
 

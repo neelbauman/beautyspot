@@ -27,7 +27,7 @@ ask_llm("hello")   # キャッシュから返る（API は呼ばれない）
 pip install beautyspot
 ```
 
-Python 3.12 以上が必要です。S3 に保存する場合は `beautyspot[s3]`、ダッシュボードを使う場合は `beautyspot[dashboard]` を指定します。
+Python 3.12 以上が必要です。依存するライブラリは `msgpack` だけです。NumPy 配列や DataFrame を結果として保存する場合は `beautyspot[data]`、S3 に保存する場合は `beautyspot[s3]`、ダッシュボードを使う場合は `beautyspot[dashboard]` を指定します。
 
 ## できること
 

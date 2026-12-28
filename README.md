@@ -36,10 +36,11 @@ uv add beautyspot
 pip install beautyspot
 ```
 
-Python 3.12 以上が必要です。
+Python 3.12 以上が必要です。依存するライブラリは `msgpack` だけです（CLI も追加の依存なしで動きます）。
 
 | extras | 追加される機能 |
 |---|---|
+| `beautyspot[data]` | NumPy 配列・pandas の DataFrame を結果として保存 |
 | `beautyspot[s3]` | S3 への結果保存 |
 | `beautyspot[dashboard]` | ブラウザで見るダッシュボード（`beautyspot ui`） |
 
@@ -196,7 +197,10 @@ ask("abc", threading.Lock())   # キャッシュヒット
 
 ## 🧰 CLI
 
+`pip install beautyspot` だけで使えます。
+
 ```bash
+beautyspot list                            # データベースの一覧
 beautyspot list  .beautyspot/my_app.db    # 保存されている結果の一覧
 beautyspot show  .beautyspot/my_app.db <cache_key>
 beautyspot stats .beautyspot/my_app.db
@@ -234,9 +238,9 @@ Claude Code のプラグインとして追加することもできます。
 
 背景は [The Philosophy of beautyspot](docs/philosophy.md) を参照してください。
 
-## ⚠️ アップグレード
+## ⚠️ v2 からのアップグレード
 
-次のメジャーバージョンでは、キャッシュキーの作り方が変わるため、**既存のキャッシュは引き継がれません**（初回は再実行されます）。その他の変更点は [CHANGELOG](CHANGELOG.md) を参照してください。
+v3.0 では、キャッシュキーの作り方が変わったため、**v2 のキャッシュは引き継がれません**（初回は再実行されます）。その他の変更点は [CHANGELOG](CHANGELOG.md) を参照してください。
 
 ## 📖 さらに詳しく
 

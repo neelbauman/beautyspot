@@ -19,7 +19,7 @@
 
 カスタム型の登録を受け入れるためのインターフェースです。
 
-* `register(type_class, code, encoder, decoder)`: 特定の型に対して、一意の識別コード（0-127）と変換ロジックを紐付けます。
+* `register(type_class, code, encoder, decoder)`: 特定の型に対して、一意の識別コード（0-119）と変換ロジックを紐付けます。120-127 は組み込み形式のために予約されています。
 
 ## MsgpackSerializer クラス
 
@@ -44,8 +44,21 @@ MessagePack をバックエンドに使用した、本ライブラリの標準�
 | `Enum` | 値（`.value`） |
 | dataclass | フィールドの dict |
 | pydantic モデル (v2) | `model_dump(mode="json")` の結果 |
+| NumPy のスカラー | Python のスカラー（`.item()`） |
 
 元の型への復元は、シリアライザではなく [`beautyspot.restore`](restore.md) が、関数の戻り値アノテーションに従って行います。登録済みの型がある場合は、そちらが優先されます。
+
+### 配列・表データの組み込み形式
+
+次の値は、標準的なバイナリ形式に変換し、予約済みの拡張コードを付けて保存します（`beautyspot._data`）。こちらは戻り値アノテーションによらず、元の型で復元されます。
+
+| 拡張コード | 値 | 形式 |
+| --- | --- | --- |
+| 120 | `numpy.ndarray` | `.npy`（`allow_pickle=False`） |
+| 121 | `pandas.DataFrame` | Arrow IPC stream（pyarrow が必要） |
+| 122 | `pandas.Series` | Arrow IPC stream（pyarrow が必要） |
+
+拡張コードは保存形式の識別子で、クラスの場所ではありません。numpy / pandas / pyarrow は、該当する値を扱うときにだけ参照されます（`pip install "beautyspot[data]"`）。
 
 ### カスタム型の登録手順
 
@@ -54,10 +67,9 @@ from beautyspot.serializer import MsgpackSerializer
 
 serializer = MsgpackSerializer()
 
-# numpy.ndarray などを登録する例
 serializer.register(
     type_class=MyCustomClass,
-    code=10,  # 0-127 の一意な数値
+    code=10,  # 0-119 の一意な数値
     encoder=lambda obj: obj.to_dict(),
     decoder=lambda data: MyCustomClass.from_dict(data)
 )

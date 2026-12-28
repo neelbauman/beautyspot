@@ -12,9 +12,9 @@
 
 個々の設計判断は [設計判断とその理由](design_decisions.md) を参照してください。
 
-## 次のメジャーバージョン (v3.0) で入るもの
+## v3.0 で入ったもの
 
-実装済みで、リリース待ちのものです。詳細は [CHANGELOG](https://github.com/neelbauman/beautyspot/blob/main/CHANGELOG.md) を参照してください。
+詳細は [CHANGELOG](https://github.com/neelbauman/beautyspot/blob/main/CHANGELOG.md) を参照してください。
 
 * 識別できない引数をキャッシュしない（fail closed）
 * pydantic モデル・dataclass の自動保存と、戻り値アノテーションによる復元
@@ -23,13 +23,10 @@
 * ストリーミング（ジェネレータ関数）のキャッシュ
 * 既定で無期限の保持、サイズによる保存先の自動判定
 * コーディングエージェント向けスキルの同梱
+* 依存を `msgpack` だけにする（CLI を標準ライブラリで実装）
+* NumPy 配列・pandas の DataFrame を結果として保存する（`beautyspot[data]`）
 
 ## 検討中
-
-### 依存ライブラリの整理
-
-* コアの依存を `msgpack` だけにする（CLI の `typer` / `rich` を、標準ライブラリによる実装か `[cli]` extra に移す）。
-* NumPy 配列・DataFrame を結果として保存する機能を、`[data]` extra として提供する。
 
 ### LLM 向けの使い勝手
 
