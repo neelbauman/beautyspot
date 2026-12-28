@@ -1,0 +1,57 @@
+active: true
+derived: false
+groups:
+- SERIAL
+header: |
+  配列・表データ（NumPy / pandas）を結果として保存する組み込み形式と [data] extra
+level: 1.61
+links:
+- REQ005: FscEimnR4jaO6KqiAGfiRdioNV1LmvJO0f-_6jJzeLE=
+normative: true
+ref: ''
+reviewed: 5T6-LGVFqeG-LsRaIZcOuIdrHmRg4untvUkpa4m7yZ0=
+status: accepted
+text: |
+  ## コンテキスト（背景）
+
+  スコープを LLM / 外部 API 呼び出しに絞った（ADR-058）が、埋め込みベクトル（NumPy 配列）や、API から取得した表データ（pandas の DataFrame）を返す関数は、その範囲でも普通に現れる。v3.0 の時点では、これらを返すと `SerializationError` になり、利用者が `register_type` でエンコーダとデコーダを書く必要がある。
+
+  ADR-059 で pydantic モデルや dataclass を「型情報を持たない素のデータ」として保存することにしたが、配列と表データは事情が違う。dtype・形状・インデックスを list や map では忠実に表せず、戻り値アノテーション（`np.ndarray`）からも復元できない。
+
+  ## 決定
+
+  1. **NumPy 配列と pandas の DataFrame / Series を、型登録なしで結果として保存できるようにする。** 有効化の手続きは設けず、該当する型の値が来たら自動で扱う。
+  2. **それぞれ標準的なバイナリ形式を使い、MessagePack の拡張型として埋め込む。**
+
+  | 拡張コード | 値 | 形式 |
+  |---|---|---|
+  | 120 | `numpy.ndarray` | `.npy`（`allow_pickle=False`） |
+  | 121 | `pandas.DataFrame` | Arrow IPC stream（pyarrow） |
+  | 122 | `pandas.Series` | 1 列の DataFrame として Arrow IPC stream |
+
+  3. **拡張コード 120〜127 を beautyspot の組み込み形式のために予約する。** 利用者が `register_type` で使えるのは 0〜119 とし、予約済みのコードの登録は `ValueError` にする。
+  4. **拡張コードはデータ形式の識別子であり、クラスの場所ではない。** 読み出し時に、データが指定した任意のクラスが import・構築されることはない。pickle 不採用の理由（ADR-008）は保たれる。
+  5. **pickle なしで表せない値は、保存せずに `SerializationError` にする。** object 型の配列、型の混在した列、重複した列名、ndarray の派生型（`MaskedArray` など。付加情報が黙って失われるため）が該当する。
+  6. **NumPy のスカラー（`np.int64` など）は Python のスカラーとして保存する。** `np.float64` は `float` の派生型で、もともとそう保存されていた。
+  7. **利用者が同じ型を `register_type` で登録している場合は、そちらを優先する。** 既存の登録と、それで書かれたキャッシュはそのまま使える。
+  8. **依存は `beautyspot[data]`（numpy、pandas、pyarrow）で提供する。** beautyspot 本体はこれらを import しない。配列の保存に必要なのは numpy だけで、pyarrow が必要なのは DataFrame / Series を保存・復元するときだけである。pyarrow が無い場合は、インストール方法を示す `SerializationError` にする。
+
+  初回の呼び出しも保存形式から復元した値を返す（ADR-059）ため、利用者は最初から「キャッシュから返る値」を見ることになる。
+
+  ## 結果（トレードオフ）
+
+  - **メリット**: 埋め込みや表データを返す関数に、デコレータを付けるだけでキャッシュが効く。dtype・形状・インデックス・タイムゾーン・カテゴリが保たれる。
+  - **デメリット**:
+    - 拡張コード 120〜127 を登録していた利用者は、番号を変える必要がある（そのコードで書かれた既存のキャッシュは読めなくなる）。
+    - pyarrow は大きい（約 40 MB）。DataFrame を pickle なしで忠実に保存できる形式が実質的に Arrow / Parquet しか無いため、受け入れる。
+    - `DataFrame.attrs` は保存されない。
+    - 初回の呼び出しに、配列・表データの復元 1 回分のコピーが加わる。
+    - 保存したライブラリが無い環境で読むと復元に失敗し、キャッシュミスとして扱われる。
+
+  ## 棄却された代替案
+
+  - **list / map に変換して保存する**: dtype や形状、インデックスが失われ、サイズも大きくなる。
+  - **Parquet で保存する**: 圧縮は効くが、文字列以外の列名を扱えないなど、DataFrame の往復に制約が多い。Arrow IPC は pandas のメタデータを保ったまま往復できる。
+  - **別パッケージ（`beautyspot-data`）にする**: プラグイン機構の保守が一人では重い。
+  - **pickle にフォールバックする**: object 型の配列なども保存できるが、ADR-008 に反する。
+  - **`register_type` の案内にとどめる（現状維持）**: 手軽さを優先する方針（ADR-059）に反する。

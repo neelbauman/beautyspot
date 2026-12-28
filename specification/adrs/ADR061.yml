@@ -1,0 +1,52 @@
+active: true
+derived: false
+groups:
+- CLI
+header: |
+  コアの依存を msgpack のみにし、CLI を標準ライブラリで実装する
+level: '1.60'
+links:
+- REQ011: essnfWuptXo5jvSdIwCQUAPWd6WXd_BcgPBV_dAKZsc=
+normative: true
+ref: ''
+reviewed: rJVHoDxJFR4IjdTwyYEPTv3RyUsjevEB0wjfbScrCFU=
+status: accepted
+text: |
+  ## コンテキスト（背景）
+
+  ADR-059 で「手軽さを優先し、依存を最小に保つ」方針を決めた。v3.0 の時点で、必須の依存は `msgpack` / `typer` / `rich` の 3 つである。このうち `typer` と `rich`（および、そこから入る `click` / `shellingham` / `markdown-it-py` など）は `cli.py` でしか使われていない。キャッシュ本体は `msgpack` だけで動く。
+
+  ライブラリとして import するだけの利用者にも CLI 用の依存を入れさせていること、同梱スキルの導入手順（`beautyspot skill install`）が CLI に依存していることから、CLI の依存をどう扱うかを決める必要がある。オーナーとの検討（2026-12-28）で、標準ライブラリによる書き直しを選んだ。
+
+  ## 決定
+
+  1. **必須の依存は `msgpack` だけにする。**
+  2. **CLI は標準ライブラリ（`argparse`）だけで実装する。** `pip install beautyspot` の直後から、すべてのコマンド（`list` / `show` / `stats` / `clear` / `clean` / `gc` / `prune` / `skill` / `version`）が動く。コマンド名・引数・オプションは変えない。
+  3. **出力はプレーンテキストにする。** 表は桁を揃えたテキストで出力する（`grep` / `awk` で扱える）。色は出力先が端末のときだけ付け、`NO_COLOR` で無効化できる。
+  4. **結果は標準出力、エラーは標準エラー出力に書く。** `beautyspot skill show >> AGENTS.md` のようなリダイレクトに、エラーメッセージが混ざらない。終了コードは、エラーが 1、使い方の誤りが 2。
+  5. **追加機能は extra で提供する。**
+
+  | インストール | 追加される依存 | 内容 |
+  |---|---|---|
+  | `beautyspot` | （`msgpack` のみ） | キャッシュ、レート制限、CLI、同梱スキル |
+  | `beautyspot[data]` | numpy、pandas、pyarrow | 配列・DataFrame を結果として保存する（ADR-062） |
+  | `beautyspot[s3]` | boto3 | S3 への保存 |
+  | `beautyspot[dashboard]` | streamlit ほか | `beautyspot ui` |
+  | `beautyspot[all]` | 上記すべて | |
+
+  `beautyspot ui` は、Streamlit が無い場合にインストール方法を示して終了する。
+
+  ## 結果（トレードオフ）
+
+  - **メリット**: インストールが速く、依存の競合が起きにくい。CLI と同梱スキルの導入が、追加の手順なしに使える。出力を他のコマンドへ渡しやすい。
+  - **デメリット**:
+    - 罫線付きの表、パネル、JSON の構文ハイライト、進捗スピナーが無くなる。見た目は簡素になる。
+    - 引数解析・表の整形・確認プロンプトを自前で持つ（約 150 行）。全角文字の表示幅は `unicodedata` で計算する。
+    - エラーメッセージの出力先が標準出力から標準エラー出力に変わる。CLI の出力を解析しているスクリプトは影響を受ける。
+    - シェル補完は提供しない（これまでも無効にしていた）。
+
+  ## 棄却された代替案
+
+  - **`typer` / `rich` を `[cli]` extra に移す**: 変更は小さく見た目も保てるが、`pip install beautyspot` だけでは `beautyspot` コマンドが動かず、スキルの導入にも extra が必要になる。手軽さを優先する方針に反する。
+  - **現状維持（必須依存のまま）**: ライブラリとしてのみ使う利用者に、使わない依存を入れさせ続ける。
+  - **`rich` があれば使い、無ければプレーンテキストにする**: 出力が環境によって変わり、テストとドキュメントが 2 系統になる。
