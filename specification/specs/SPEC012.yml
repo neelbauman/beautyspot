@@ -1,21 +1,42 @@
 active: true
 derived: false
 gherkin: |
-  Feature: MsgpackSerializer
-    Scenario: Serializing and deserializing custom types
-      Given an object and a MsgpackSerializer instance
-      When the object is dumped and then loaded
-      Then the object is correctly serialized using MessagePack and successfully restored to its original type
+  Feature: 配列・表データを結果として保存する
+
+    Scenario: NumPy 配列を返す関数をキャッシュする
+      Given 戻り値が float32 の 2x3 配列である関数に mark を付ける
+      When 同じ引数で 2 回呼び出す
+      Then 関数は 1 回だけ実行される
+      And どちらの呼び出しも dtype が float32、形状が (2, 3) の ndarray を返す
+
+    Scenario: DataFrame を返す関数をキャッシュする
+      Given 名前付きインデックスとタイムゾーン付きの列を持つ DataFrame を返す関数に mark を付ける
+      When 同じ引数で 2 回呼び出す
+      Then どちらの呼び出しも、元の DataFrame と等しい値を返す
+
+    Scenario: pickle なしで表せない配列は保存しない
+      Given object 型の配列を返す関数に mark を付ける
+      When 呼び出す
+      Then SerializationError が送出される
+
+    Scenario: pyarrow が無い環境で DataFrame を返す
+      Given pyarrow を import できない
+      When DataFrame を返す関数を呼び出す
+      Then beautyspot[data] のインストールを案内する SerializationError が送出される
+
+    Scenario: 予約済みの拡張コードを登録する
+      When 拡張コード 120 で型を登録する
+      Then ValueError が送出される
 groups:
 - SERIAL
 header: |
   MsgpackSerializer
 level: 2.12
 links:
-- ARCH005: f7IpeWL9LR7SQ3LP4FNILP4SUho1yMVkYhHP8_dKm8Y=
+- ARCH005: MHJuihwSK4Libpg1HudhbqT2kDJCGOXuqjyPRFSntWM=
 normative: true
 ref: ''
-reviewed: ul_kp628SmUFy6npv8m2RwlHXGBkJkhR-aGGjnqm6BE=
+reviewed: cnxWTMv0V8G6gZvkI-suXBK3Bd8pYhUIgqgLc_O6EBk=
 text: |
   ## インターフェース
 
@@ -80,3 +101,22 @@ text: |
   - 登録済みの型（およびそのサブクラス）は、上記より優先する。
   - pydantic は import しない（ダックタイピングで判定する）。
   - いずれにも該当しない場合は `SerializationError` とし、メッセージに「dataclass・pydantic モデル・enum・set は登録なしで扱えること」と `spot.register(...)` の案内を含める。
+
+  ## 配列・表データの組み込み形式 (ADR-062)
+
+  登録済みの型にも、上の表の型にも該当しないオブジェクトのうち、次の値は標準的なバイナリ形式に変換し、拡張型として保存する。
+
+  | 拡張コード | 値 | 形式 | 必要なライブラリ |
+  |---|---|---|---|
+  | 120 | `numpy.ndarray`（派生型を除く） | `.npy`（`allow_pickle=False`） | numpy |
+  | 121 | `pandas.DataFrame`（派生型を除く） | Arrow IPC stream。インデックスを含む | pandas、pyarrow |
+  | 122 | `pandas.Series`（派生型を除く） | 先頭 1 バイト（名前が `None` かどうか）＋ 1 列の DataFrame の Arrow IPC stream | pandas、pyarrow |
+
+  - **復元**: dtype・形状・メモリ順（配列）、列の型・インデックス・タイムゾーン・カテゴリ（DataFrame）、名前とインデックス（Series）が元の値と一致すること。復元した値は書き込み可能であること。`DataFrame.attrs` は保存しない。
+  - **NumPy のスカラー**: `np.generic` は `.item()` で Python のスカラーに変換して保存する。変換しても NumPy の型のままの値（`np.longdouble` など）は保存できない。
+  - **保存を拒否する値**: object 型の配列、ndarray の派生型（`MaskedArray` など）、型の混在した列や重複した列名を持つ DataFrame は、`SerializationError` とする。黙って変形した値を保存しない。
+  - **予約済みの拡張コード**: 120〜127 は組み込み形式のために予約する。`register()` にこの範囲のコードを渡すと `ValueError`。利用者が使えるのは 0〜119。未定義の予約済みコード（123〜127）を持つデータを読んだ場合は `SerializationError`（新しいバージョンで書かれた可能性を示す）。
+  - **登録の優先**: 同じ型が `register()` で登録されている場合は、登録されたエンコーダを使う。
+  - **依存の遅延参照**: numpy / pandas / pyarrow は、該当する値を保存・復元するときにだけ参照する。値の型が属するモジュール名で先に判定し、これらを import していないプロセスに import させない。
+  - **ライブラリが無い場合**: pyarrow が無い状態で DataFrame / Series を保存しようとした場合、および必要なライブラリが無い状態で読み出した場合は、`beautyspot[data]` のインストールを案内する `SerializationError` とする（読み出し時は、実行エンジンがキャッシュミスとして扱う）。
+  - **クラスの場所を保存しない**: 保存データに含まれるのは形式の識別子（拡張コード）とバイナリだけである。

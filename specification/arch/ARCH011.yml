@@ -9,15 +9,15 @@ links:
 - REQ011: OVqOTj0C8wPg2sT3ZDzQbWyXOFCZ4tvRuEyYZRp0O7E=
 normative: true
 ref: ''
-reviewed: P2fRUG3bEDqOHKvkqhQNxGnk_cuLQiKkk2L0nsojykA=
+reviewed: 6raGE5NP35g1_WMcERoFwzLWYzcomFBcjJM2oaGW8Rw=
 text: |
   ## コンポーネント構成
 
   ```mermaid
   graph TD
-    A[beautyspot CLI] -->|Command| B[Typer App]
+    A[beautyspot CLI] -->|Command| B[argparse Parser]
     B -->|Business Logic| C[MaintenanceService]
-    B -->|Output| D[Rich Console]
+    B -->|Output| D[Plain-text Output]
     B -->|Dashboard| E[Dashboard App]
   ```
 
@@ -25,9 +25,9 @@ text: |
 
   | コンポーネント | 責務 | インターフェース |
   |---|---|---|
-  | Typer App | コマンドライン引数のパースとサブコマンドのディスパッチ | `main()`, `gc()`, `list()` |
+  | argparse Parser | コマンドライン引数のパースとサブコマンドのディスパッチ（標準ライブラリ。ADR-061） | `main(argv)`, `_build_parser()` |
   | MaintenanceService | 実際のキャッシュ管理ロジックの実行 | `clean_garbage()`, `clear()` |
-  | Rich Console | ターミナルでの視覚的に分かりやすいテーブルやパネルの描画 | `Console`, `Table` |
+  | Plain-text Output | 桁を揃えたテキストの表。結果は標準出力、エラーは標準エラー出力 | `_print_table()`, `CliError` |
   | Dashboard App | キャッシュ状態をインタラクティブに閲覧するためのTUI | `dashboard.py` |
 
   ## データフロー
@@ -37,9 +37,9 @@ text: |
     participant User as ユーザー
     participant CLI as CLI App
     participant Service as MaintenanceService
-    participant Output as Rich Console
+    participant Output as Plain-text Output
 
-    User->>CLI: beautyspot gc --name my-project
+    User->>CLI: beautyspot gc --force
     CLI->>Service: clean_garbage()
     Service-->>CLI: result (removed count, etc.)
     CLI->>Output: print summary table
@@ -50,8 +50,8 @@ text: |
 
   | 技術領域 | 選定 | 理由 |
   |---|---|---|
-  | フレームワーク | Typer | 型ヒントに基づいた堅牢なコマンドラインインターフェースを迅速に構築 |
-  | 出力装飾 | Rich | プログレスバーやステータス表示により、長時間処理の進捗を可視化 |
+  | 引数解析 | argparse（標準ライブラリ） | 追加の依存なしに、入れた直後から CLI が動く（ADR-061） |
+  | 出力 | プレーンテキスト | `grep` / `awk` で扱える。色は端末のときだけ付け、`NO_COLOR` で無効化できる |
   | 連携 | Factory DI | カレントディレクトリや設定から自動的に `Spot` インスタンスを組み立て |
 
   ## 非機能要件方針
@@ -62,4 +62,4 @@ text: |
 
   ## 設計根拠
 
-  ライブラリのコアロジックを汚染せずにコマンドラインからの操作を提供するため。Typerを用いてCLI層を分離し、MaintenanceServiceに処理を委譲することで、ビジネスロジックの再利用とUIの関心事の分離を実現した。
+  ライブラリのコアロジックを汚染せずにコマンドラインからの操作を提供するため。CLI層を `cli.py` に分離し、MaintenanceServiceに処理を委譲することで、ビジネスロジックの再利用とUIの関心事の分離を実現した。

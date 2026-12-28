@@ -22,47 +22,68 @@ header: |
   CLIコマンド
 level: 2.21
 links:
-- ARCH011: MuEszjxI2CEtYDj9vnuASs-Y55-4Zf45GBu_6uBGI-I=
+- ARCH011: Jqr-1cFnJsi4uT9ocBSI-uWByeuNgigNg8PjSbY_IdA=
 normative: true
 ref: ''
-reviewed: 02eIM83R1tkBy425tfgl2REvmhHcY-88wgMBVBt2CCg=
+reviewed: cAO7L2lbbsryzkG6G_P8Csj9ABEXPs00TIoi7KFLAV8=
 text: |
   ## インターフェース
 
   ```bash
-  beautyspot list [--db DB_PATH]
-  beautyspot gc [--name PROJECT_NAME] [--force]
-  beautyspot stats
-  beautyspot ui
+  beautyspot list [DB] [--limit N] [--func NAME]
+  beautyspot show DB CACHE_KEY
+  beautyspot stats DB
+  beautyspot clear DB [--func NAME] [--force] [--no-clean-blobs]
+  beautyspot clean DB [--blob-dir DIR] [--dry-run] [--force]
+  beautyspot prune DB --days N [--func NAME] [--dry-run] [--force] [--no-clean-blobs]
+  beautyspot gc [--dry-run] [--force] [--no-expired]
+  beautyspot ui DB [--port N] [--host ADDR] [--no-auto-port]
+  beautyspot skill {install,show,path}
+  beautyspot version | beautyspot --version
   ```
 
   ## 振る舞い
 
-  1. **コンテキスト解決**: `--db` 指定がない場合、デフォルトの `.beautyspot/` ディレクトリを探索する
-  2. **コマンド実行**: `MaintenanceService` または `Spot` インスタンスを生成し、対応するメソッドを呼び出す
-  3. **フォーマット出力**: `Rich` ライブラリを使用して、結果をテーブルやプログレスバーで表示する
+  1. **実装は標準ライブラリのみ (ADR-061)**: 引数の解析は `argparse` で行う。`pip install beautyspot`（extra なし）の環境で、`ui` 以外のすべてのコマンドが動作する。
+  2. **コンテキスト解決**: `list` は DB を省略すると、カレントディレクトリの `.beautyspot/` にある DB の一覧を表示する。`gc` は `.beautyspot/` 全体を対象とする。
+  3. **コマンド実行**: `MaintenanceService` を生成し、対応するメソッドを呼び出す。
+  4. **出力**: 結果は標準出力に、エラーメッセージ（`Error: ...`）は標準エラー出力に書く。表は桁を揃えたプレーンテキストで、全角文字は 2 桁として幅を計算する。色は出力先が端末のときだけ付け、環境変数 `NO_COLOR` で無効化できる。日時はローカル時刻の秒単位で表示する。
+  5. **引数なし**: `beautyspot` / `beautyspot skill` は、ヘルプを表示して終了コード 0 で終了する。
 
   ## サブコマンド詳細
 
   | コマンド | 説明 |
   |---|---|
-  | `list` | 保存されているキャッシュキーと関数名の一覧を表示 |
-  | `gc` | 期限切れタスクと孤立Blobのクリーンアップを実行 |
-  | `stats` | キャッシュヒット率やストレージ使用量の統計を表示 |
-  | `ui` | ターミナルベースのインタラクティブダッシュボードを起動 |
+  | `list` | DB の一覧、または DB 内のタスクの一覧（関数、キーの先頭 8 桁、バージョン、保存先、更新日時、期限）を表示 |
+  | `show` | キー（前方一致可）で指定したタスクの詳細と、保存された値のプレビューを表示 |
+  | `stats` | 総件数、関数の数、保存先・content type・関数ごとの件数を表示 |
+  | `clear` | タスクを削除（`--func` で関数を限定）。既定で孤立 blob も削除 |
+  | `clean` | どのタスクからも参照されていない blob を削除 |
+  | `prune` | N 日より古いタスクを削除 |
+  | `gc` | 期限切れタスク、孤立 blob、対応する DB の無い保存ディレクトリを削除 |
+  | `ui` | Streamlit のダッシュボードを起動（`beautyspot[dashboard]` が必要） |
+  | `skill` | 同梱スキルのインストール・表示 |
 
   ## エラーハンドリング
 
-  - **DB不在**: 指定されたパスにDBがない場合は、エラーメッセージを表示して終了する。
-  - **権限不足**: ファイル削除権限がない場合は、スキップされた旨を表示する。
+  | 状況 | 終了コード |
+  |---|---|
+  | 正常終了、確認プロンプトでの中止、対象なし | 0 |
+  | DB が無い、beautyspot の DB ではない、キーが見つからない、`--days` が 1 未満など | 1 |
+  | 使い方の誤り（未知のオプション、必須引数の不足、`skill install` の `--user` と `--target` の併用） | 2 |
+  | Ctrl+C | 130 |
+
+  - `ui` は Streamlit が無い場合、インストール方法を表示して終了コード 1 で終了する。
 
   ## エッジケース
 
-  - **非対話環境**: CI等での実行を考慮し、色の無効化や確認プロンプトのスキップ（`--force`）に対応する。
+  - **非対話環境**: 削除を伴うコマンドは `--force` で確認を省略できる。確認プロンプトで入力が得られない場合（EOF）は「いいえ」として扱い、何も削除しない。
+  - **パイプ**: 読み手が先に閉じた場合（`| head`）に、トレースバックを出さない。
+  - **端末の文字コード**: 出力できない文字は置換し、例外にしない。
 
   ## 設計判断
 
-  運用者がPythonコードを書くことなく、CLIから手軽にキャッシュの統計情報確認やガベージコレクションを実行できるようにし、運用保守のコストを下げるため。
+  運用者がPythonコードを書くことなく、CLIから手軽にキャッシュの統計情報確認やガベージコレクションを実行できるようにし、運用保守のコストを下げるため。依存を増やさずに入れた直後から使えることを、見た目の豊かさより優先する (ADR-061)。
 
   ## 安全性と依存関係
 

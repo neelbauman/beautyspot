@@ -9,7 +9,7 @@ links:
 - REQ005: iMDbh51FT-Eu8XByvRDwGCzvXD7iYGh6c5AwH9v0RxA=
 normative: true
 ref: ''
-reviewed: lI-Av88cz09E6ch_wsYYS2OlooQSSLWVlX3iGPfhH-Q=
+reviewed: ZPFrsFAXM6jinzaTcBaRgTbHsmQqtKgU1P5i-LNCXbM=
 text: |
   ## コンポーネント構成
 
@@ -54,7 +54,7 @@ text: |
   |---|---|---|
   | フォーマット | MessagePack | JSONより高速・コンパクト。バイナリをネイティブにサポート |
   | スレッド安全 | Copy-on-Write (CoW) | 読み取りパスからロックを排除し、マルチスレッド性能を最大化 |
-  | 型拡張 | ExtType (0-127) | カスタム型を1バイトのオーバーヘッドで表現可能 |
+  | 型拡張 | ExtType (利用者: 0-119、組み込み形式: 120-127) | カスタム型を1バイトのオーバーヘッドで表現可能。120-127 は配列・表データの組み込み形式のために予約（ADR-062） |
 
   ## 非機能要件方針
 
