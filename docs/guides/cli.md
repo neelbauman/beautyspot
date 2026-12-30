@@ -14,7 +14,7 @@ beautyspot <command> --help
 ### `list` — 一覧
 
 ```bash
-beautyspot list                                   # ワークスペース内のデータベースの一覧
+beautyspot list                                   # ./.beautyspot/（または $BEAUTYSPOT_DIR）のデータベースの一覧
 beautyspot list .beautyspot/my_app.db             # 保存された結果の一覧（新しい順に 20 件）
 beautyspot list .beautyspot/my_app.db -n 100      # 件数を指定
 beautyspot list .beautyspot/my_app.db --func ask_llm   # 関数で絞り込む
@@ -71,10 +71,12 @@ beautyspot prune .beautyspot/my_app.db --days 30 --dry-run     # 何が削除さ
 
 ### `gc` — 期限切れと孤立ファイルの掃除
 
-カレントディレクトリの `.beautyspot/` にあるすべてのデータベースを対象に、次のものを削除します。
+カレントディレクトリの `.beautyspot/`（環境変数 `BEAUTYSPOT_DIR` を設定している場合はそのディレクトリ）にあるすべてのデータベースを対象に、次のものを削除します。
 
 1. `retention` で指定した期限を過ぎた結果
-2. データベースが削除されて取り残された blob ディレクトリ
+2. データベースが削除されて取り残された blob ディレクトリ（`.beautyspot/blobs/` の中で、それを使うデータベースがもう無いもの）
+
+`.beautyspot/` の外に置いたデータベースと、その隣の blob には触れません。そちらは `beautyspot clean <DB のパス>` で掃除します。
 
 ```bash
 beautyspot gc                # 掃除を実行

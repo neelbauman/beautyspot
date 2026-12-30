@@ -30,4 +30,5 @@ print("Done!")
 * `cached_run` は `mark` と同じオプション（`version`、`keygen`、`retention`、`hooks` など）を受け取ります。
 * 複数の関数を渡すと、ラッパーがタプルで返ります: `with spot.cached_run(f, g) as (cf, cg): ...`
 * 外部の関数が、内容を識別できない引数（クライアントなど）を取る場合は、`keygen=bs.KeyGen.ignore("client")` で除外します。
+* オブジェクトのメソッド（`client.fetch`）を渡した場合、そのオブジェクトもキーに含まれます。内容を識別できないオブジェクトで、結果がインスタンスに依存しない場合は `keygen=bs.KeyGen.ignore("self")` を指定します（[メソッドと `self`](../guides/caching.md#methods)）。
 * 外部ライブラリをバージョンアップして結果が変わる可能性があるときは、`version` を変えてください。
