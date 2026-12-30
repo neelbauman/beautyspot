@@ -281,19 +281,58 @@ def test_wait_herd_sync_waits_for_event(cache_manager):
 
     pass
 
-def test_wait_herd_sync_timeout_with_recheck_hit(cache_manager, monkeypatch):
-    cache_manager.HERD_POLL = 0.01
-    cache_manager.HERD_TIMEOUT = 0.02
-    
+def test_wait_herd_sync_rechecks_cache_when_executor_left_no_result(
+    cache_manager, monkeypatch
+):
+    """実行者が結果を残さずに終わっても、保存済みならそれを受け取ること。"""
     ev = threading.Event()
     box = []
     cache_manager._inflight["k1"] = (ev, [], box)
-    
+    ev.set()
+
     monkeypatch.setattr(cache_manager, "get", lambda k, s=None: "rechecked_val")
-    
+
     res = cache_manager.wait_herd_sync("k1")
     assert res.is_executor is False
     assert res.result == "rechecked_val"
+
+
+def test_wait_herd_sync_has_no_limit_by_default(cache_manager, monkeypatch, caplog):
+    """既定では待機を打ち切らず、長引いていることを警告で知らせるだけであること。"""
+    monkeypatch.setattr(cache_manager, "HERD_POLL", 0.01)
+    monkeypatch.setattr(cache_manager, "HERD_WARN_INTERVAL", 0.05)
+    ev = threading.Event()
+    box = []
+    cache_manager._inflight["k1"] = (ev, [], box)
+
+    def finish_late():
+        time.sleep(0.25)  # 警告の間隔を何度も超える
+        box.append((True, "late"))
+        cache_manager.notify_and_cleanup_inflight("k1", ev, box)
+
+    t = threading.Thread(target=finish_late)
+    t.start()
+    with caplog.at_level("WARNING", logger="beautyspot"):
+        res = cache_manager.wait_herd_sync("k1", label="slow_fn")
+    t.join()
+
+    assert res.result == "late"
+    waiting = [r for r in caplog.records if "Still waiting" in r.getMessage()]
+    assert len(waiting) >= 2
+    assert "slow_fn" in waiting[0].getMessage()
+
+
+def test_wait_herd_sync_gives_up_after_timeout(cache_manager, monkeypatch):
+    monkeypatch.setattr(cache_manager, "HERD_POLL", 5.0)  # 上限のほうが短くても効くこと
+    ev = threading.Event()
+    cache_manager._inflight["k1"] = (ev, [], [])
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="slow_fn.*still running.*herd_timeout"):
+        cache_manager.wait_herd_sync("k1", timeout=0.1, label="slow_fn")
+
+    assert 0.1 <= time.monotonic() - started < 2.0
+    assert "k1" in cache_manager._inflight  # 実行者の状態には触れない
 
 # --- Thundering Herd Async ---
 
@@ -378,30 +417,76 @@ async def test_wait_herd_async_future_reuse(cache_manager):
 
 
 @pytest.mark.asyncio
-async def test_wait_herd_async_retry_reuse(cache_manager, monkeypatch):
-    # タイムアウトを短く設定
-    monkeypatch.setattr(cache_manager, "HERD_TIMEOUT", 0.05)
-    monkeypatch.setattr(cache_manager, "HERD_POLL", 0.01)
-    
+async def test_wait_herd_async_has_no_limit_by_default(cache_manager, monkeypatch, caplog):
+    """既定では待機を打ち切らず、警告の間隔を超えても同じ Future で待ち続けること。"""
+    monkeypatch.setattr(cache_manager, "HERD_WARN_INTERVAL", 0.05)
+
     loop = asyncio.get_running_loop()
-    key = "retry_key"
+    key = "long_key"
     ev = threading.Event()
     box = []
     futs = []
     cache_manager._inflight[key] = (ev, futs, box)
 
-    # 待機開始（1回目はタイムアウトするように仕向ける）
-    wait_task = asyncio.create_task(cache_manager.wait_herd_async(key, None, loop, None))
-    
-    await asyncio.sleep(0.07) # 1回目のタイムアウト発生
-    
-    # 2回目の待機中に結果を詰める。この時点ではまだ _inflight にエントリがあるはず。
-    box.append((True, "after_retry"))
-    # notify_and_cleanup_inflight を呼ぶとエントリが削除され、Futureに通知される
+    with caplog.at_level("WARNING", logger="beautyspot"):
+        wait_task = asyncio.create_task(
+            cache_manager.wait_herd_async(key, None, loop, None, label="slow_fn")
+        )
+        await asyncio.sleep(0.25)  # 警告の間隔を何度も超える
+        assert not wait_task.done()
+        assert len(futs) == 1  # 待ち直すたびに Future が増えないこと
+
+        box.append((True, "late"))
+        cache_manager.notify_and_cleanup_inflight(key, ev, box)
+        res = await wait_task
+
+    assert res.result == "late"
+    waiting = [r for r in caplog.records if "Still waiting" in r.getMessage()]
+    assert len(waiting) >= 2
+    assert "slow_fn" in waiting[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_wait_herd_async_gives_up_after_timeout(cache_manager):
+    loop = asyncio.get_running_loop()
+    key = "timeout_key"
+    ev = threading.Event()
+    box = []
+    futs = []
+    cache_manager._inflight[key] = (ev, futs, box)
+
+    with pytest.raises(TimeoutError, match="slow_fn.*still running.*herd_timeout"):
+        await cache_manager.wait_herd_async(
+            key, None, loop, None, timeout=0.1, label="slow_fn"
+        )
+
+    # 待つのをやめた後で実行者が終わっても、何も壊れないこと
+    box.append((False, RuntimeError("late failure")))
     cache_manager.notify_and_cleanup_inflight(key, ev, box)
-    
+    await asyncio.sleep(0.01)
+    assert key not in cache_manager._inflight
+
+
+@pytest.mark.asyncio
+async def test_wait_herd_async_executor_timeout_error_is_the_result(cache_manager):
+    """実行者の関数が送出した TimeoutError は、待機の時間切れと混同されないこと。"""
+    loop = asyncio.get_running_loop()
+    key = "api_timeout_key"
+    ev = threading.Event()
+    box = []
+    cache_manager._inflight[key] = (ev, [], box)
+
+    wait_task = asyncio.create_task(cache_manager.wait_herd_async(key, None, loop, None))
+    await asyncio.sleep(0.01)
+
+    api_error = TimeoutError("the API timed out")
+    box.append((False, api_error))
+    cache_manager.notify_and_cleanup_inflight(key, ev, box)
+
     res = await wait_task
-    assert res.result == "after_retry"
+    assert res.is_executor is False
+    assert res.is_error is True
+    assert res.result is api_error
 
 # --- Cleanup Inflight ---
 

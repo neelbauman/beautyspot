@@ -169,3 +169,102 @@ def test_missing_object_is_reported_as_corrupted_cache():
 
 def test_create_storage_selects_backend_by_scheme(tmp_path):
     assert isinstance(create_storage(str(tmp_path / "blobs")), bs.LocalStorage)
+
+
+# --- 自分のバケットとプレフィックスの外は、読まず、消さない ----------------------
+
+
+class RecordingS3Client(FakeS3Client):
+    """どのバケットのどのキーに触れたかを記録するスタブ。"""
+
+    def __init__(self, objects=None):
+        super().__init__(objects)
+        self.touched: list[tuple[str, str, str]] = []
+
+    def get_object(self, Bucket, Key):
+        self.touched.append(("get", Bucket, Key))
+        return super().get_object(Bucket, Key)
+
+    def head_object(self, Bucket, Key):
+        self.touched.append(("head", Bucket, Key))
+        return super().head_object(Bucket, Key)
+
+    def delete_object(self, Bucket, Key):
+        self.touched.append(("delete", Bucket, Key))
+        super().delete_object(Bucket, Key)
+
+
+FOREIGN_LOCATIONS = [
+    "s3://other-bucket/exp/abc.bin",  # 別のバケット
+    "s3://bkt/secrets/abc.bin",  # 別のプレフィックス
+    "s3://bkt/exp2/abc.bin",  # 前方一致するだけの別のプレフィックス
+    "s3://bkt/exp/sub/abc.bin",  # プレフィックス配下の、save() が作らない階層
+    "s3://bkt/exp/../secrets/abc.bin",
+    "s3://bkt/exp/notes.txt",  # save() が作らない名前
+    "s3://bkt/exp/",
+]
+
+
+@pytest.mark.parametrize("location", FOREIGN_LOCATIONS)
+def test_locations_outside_the_storage_are_not_read_or_deleted(location, caplog):
+    client = RecordingS3Client({"exp/abc.bin": b"own", "secrets/abc.bin": b"secret"})
+    storage = _storage("s3://bkt/exp", client)
+
+    with caplog.at_level("WARNING", logger="beautyspot"):
+        with pytest.raises(CacheCorruptedError, match="outside this storage"):
+            storage.load(location)
+        with pytest.raises(CacheCorruptedError, match="outside this storage"):
+            storage.get_mtime(location)
+        storage.delete(location)  # 例外にはしない (掃除の処理を止めない)
+
+    assert client.touched == []  # S3 には一切アクセスしていない
+    assert client.objects == {"exp/abc.bin": b"own", "secrets/abc.bin": b"secret"}
+    assert caplog.text.count("Refusing to") == 3
+
+
+def test_own_locations_use_the_configured_bucket():
+    client = RecordingS3Client()
+    storage = _storage("s3://bkt/exp", client)
+
+    location = storage.save("abc", b"payload")
+    assert storage.load(location) == b"payload"
+    storage.get_mtime(location)
+    storage.delete(location)
+
+    assert client.touched == [
+        ("get", "bkt", "exp/abc.bin"),
+        ("head", "bkt", "exp/abc.bin"),
+        ("delete", "bkt", "exp/abc.bin"),
+    ]
+
+
+def test_tampered_record_is_recomputed_instead_of_read(tmp_path):
+    """DB の記録が別の場所を指していても、そこを読まずに関数を再実行すること。"""
+    import sqlite3
+
+    client = RecordingS3Client({"secrets/prod.bin": b"\xc4\x06secret"})
+    storage = _storage("s3://bkt/exp", client)
+    db = bs.SQLiteTaskDB(tmp_path / "s3.db")
+    spot = bs.Spot("s3", db=db, storage_backend=storage, save_blob=True)
+    calls = []
+
+    @spot.mark
+    def compute(x: int) -> str:
+        calls.append(x)
+        return f"result-{x}"
+
+    assert compute(1) == "result-1"
+    assert compute(1) == "result-1"
+    assert calls == [1]
+
+    with sqlite3.connect(tmp_path / "s3.db") as conn:
+        conn.execute("UPDATE tasks SET result_value = 's3://bkt/secrets/prod.bin'")
+    client.touched.clear()
+
+    assert compute(1) == "result-1"  # 再実行された
+    assert calls == [1, 1]
+    assert ("get", "bkt", "secrets/prod.bin") not in client.touched
+    assert client.objects["secrets/prod.bin"] == b"\xc4\x06secret"
+
+    spot.shutdown()
+    db.shutdown()
