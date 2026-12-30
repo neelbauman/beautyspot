@@ -43,3 +43,13 @@ text: |
   - `cost > max_cost`（バケット容量超過）の場合は、どれだけ待っても
     処理できないため即座に `ValueError` を送出する
   - 同期パスは `time.sleep()`、非同期パスは `asyncio.sleep()` で待機する
+
+  ## 追補: 任意のバースト（`burst`）
+
+  `Gcra(tokens_per_minute, burst=1)`。`_tolerance = (burst - 1) / rate`（秒）を持ち、待ち時間を `TAT - now - _tolerance` で計算する。状態は従来どおり TAT 1 つだけである。`burst=1` では `_tolerance = 0` となり、従来の Strict Pacing と同じ計算になる。浮動小数点の誤差による意味のない待ち（1e-9 秒未満）は 0 として扱う。
+
+  ## 追補: 複数の上限（同時予約）
+
+  - `limiter.reserve_together(charges)` が、複数の `Gcra` を同じ瞬間に予約する。`Gcra._consume_reservation` は、これを 1 件で呼ぶだけになった（計算は 1 か所）。
+  - `limiter.consume_all` / `consume_all_async` が、`Gcra` をまとめて予約して 1 度だけ待つ。1 件だけのときは、従来どおりそのリミッターの `consume` / `consume_async` を呼ぶ。
+  - `core.Spot.consume` は、ラッパーに `_ConsumeChain(wrapper, target, limits)` を持たせる。別の `consume` がその上に重ねられたら、`target`（元の関数）を包み直し、`limits` を連結する。`functools.wraps` が属性を外側のラッパーへ複製するため、`chain.wrapper is func` で本人かどうかを確かめる。

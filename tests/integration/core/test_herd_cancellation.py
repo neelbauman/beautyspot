@@ -47,7 +47,7 @@ async def test_cancelling_executor_does_not_cancel_waiters(tmp_path):
         await executor_task
 
     # 待機者はキャンセルされず、自分で再実行して結果を得る。
-    # (HERD_TIMEOUT=300s を待たずに速やかに起床すること)
+    # (実行者の終了を待ち続けず、速やかに起床すること)
     result = await asyncio.wait_for(waiter_task, timeout=5.0)
     assert result == 42
     assert calls == 2

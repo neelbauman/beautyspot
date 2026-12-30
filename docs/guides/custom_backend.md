@@ -9,7 +9,7 @@
 | 引数 | 役割 | 既定 |
 |---|---|---|
 | `db` | 結果のメタデータと、小さな結果の保存 | `SQLiteTaskDB(".beautyspot/<name>.db")` |
-| `storage_backend` | 大きな結果（blob）の保存 | `LocalStorage(".beautyspot/blobs/<name>")` |
+| `storage_backend` | 大きな結果（blob）の保存 | DB の隣: `LocalStorage("<DB のディレクトリ>/blobs/<DB の名前>")`（既定の DB では `.beautyspot/blobs/<name>`） |
 | `serializer` | 戻り値とバイト列の変換 | `MsgpackSerializer()` |
 | `limiter` | 回数制限 | `Gcra(tokens_per_minute=...)` |
 | `storage_policy` | 結果を DB と blob のどちらに保存するかの判定 | サイズで自動判定（1 MiB） |
@@ -21,12 +21,30 @@
 import beautyspot as bs
 
 db = bs.SQLiteTaskDB("/var/cache/my_app/cache.db")
+spot = bs.Spot("my_app", db=db)
+```
+
+大きな結果（blob）は、**DB の隣**に置かれます。場所は DB のファイルの場所だけから決まり、Spot の名前には依存しません。
+
+| DB のファイル | blob のディレクトリ |
+|---|---|
+| `.beautyspot/my_app.db`（既定） | `.beautyspot/blobs/my_app/` |
+| `/var/cache/my_app/cache.db` | `/var/cache/my_app/blobs/cache/` |
+| `data/cache.sqlite`（拡張子が `.db` 以外） | `data/blobs/cache.sqlite/` |
+
+`beautyspot` の CLI（`show` / `clean` / `gc` など）も同じ規則で blob を探すので、DB の場所を変えても追加の指定は要りません。blob を別の場所に置きたい場合だけ、`storage_backend=` を指定します（その場合、`beautyspot clean` には `--blob-dir` で場所を伝えます）。
+
+```python
 spot = bs.Spot(
     "my_app",
     db=db,
-    storage_backend=bs.LocalStorage("/var/cache/my_app/blobs"),
+    storage_backend=bs.LocalStorage("/mnt/large/my_app_blobs"),
 )
 ```
+
+!!! note "置き場所を決められない場合"
+    * 同じディレクトリに `app.db` と、拡張子のない `app` という 2 つの DB があると、blob の置き場所が重なります。この場合は `ValidationError` になるので、どちらかの名前を変えるか、`storage_backend=` を指定してください。
+    * ファイルを持たない DB（独自の `TaskDB` 実装）で `storage_backend=` を省略すると、blob は `.beautyspot/unmanaged/<name>/` に置かれます。CLI の `gc` はこのディレクトリに触れません。
 
 !!! warning "渡した部品は、自分で片付けます"
     `db=` で渡した DB は、`spot.shutdown()` では停止しません（複数の Spot で 1 つの DB を共有できるようにするためです）。

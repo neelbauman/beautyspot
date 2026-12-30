@@ -139,3 +139,39 @@ assert_type(instance, MyCustomType)
 
 # メソッドの型チェック
 assert_type(instance.method(), str)
+
+
+def spot_type_is_usable_as_an_annotation() -> beautyspot.SpotType:
+    """`bs.SpotType` を型注釈に使えること (変数ではなく型の別名であること)。"""
+    return beautyspot.Spot("typing")
+
+
+def spot_is_usable_as_an_annotation(spot: beautyspot.Spot) -> beautyspot.Spot:
+    """`bs.Spot` はクラスなので、そのまま型注釈に使えること。"""
+
+    @spot.mark
+    def typed(x: int) -> str:
+        return str(x)
+
+    assert_type(typed(1), str)
+    made = beautyspot.Spot("typing")
+    assert_type(made, beautyspot.Spot)
+    return made
+
+
+def spot_is_also_a_spot_type(spot: beautyspot.Spot) -> beautyspot.SpotType:
+    """`bs.Spot(...)` で作ったものは、以前からの `bs.SpotType` としても渡せること。"""
+    return spot
+
+
+_requests = beautyspot.Gcra(60)
+
+
+@spot.consume(cost=1, limiter=_requests)
+@spot.consume(cost=lambda prompt: len(prompt))
+def limited(prompt: str) -> int:
+    return len(prompt)
+
+
+# `limiter=` を付けた consume を重ねても、関数の型はそのまま保たれること
+assert_type(limited("x"), int)

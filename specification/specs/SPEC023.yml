@@ -22,7 +22,12 @@ text: |
   ```python
   class CacheManager:
       def herd_sync(
-          self, key: str, serializer: Optional[SerializerProtocol] = None
+          self,
+          key: str,
+          serializer: Optional[SerializerProtocol] = None,
+          *,
+          timeout: Optional[float] = None,
+          label: Optional[str] = None,
       ) -> Generator[HerdWaitResult, None, None]: ...
 
       async def herd_async(
@@ -31,6 +36,9 @@ text: |
           serializer: Optional[SerializerProtocol],
           loop: asyncio.AbstractEventLoop,
           executor: Any,
+          *,
+          timeout: Optional[float] = None,
+          label: Optional[str] = None,
       ) -> AsyncGenerator[HerdWaitResult, None]: ...
   ```
 
@@ -41,6 +49,7 @@ text: |
   2. **存在しない場合**: `HerdWaitResult` を新規作成し、自分が「実行者 (Executor)」となる
   3. **存在する場合**: 既存の `HerdWaitResult` を返し、自分は「待機者 (Waiter)」となる
   4. **完了通知**: 実行者が処理を終えたら、`HerdWaitResult` の Event (または Future) をセットし、結果を共有する
+     - 実行者は、呼び出し元へ返す値と**保存用のバイト列**を組にして共有する。待機者はバイト列から各自の値を読み戻すため、待機者ごとに別のオブジェクトを受け取る（キャッシュヒットと同じ経路）。保存できない値だった場合に限り、実行者と同じオブジェクトを受け取る。
   5. **自動クリーンアップ**: `with` または `async with` ブロックを抜ける際、実行者は自動的に `notify_and_cleanup_inflight` を呼び出し、インフライト状態を解除する。これにより例外発生時も状態が残留しないことが保証される。
 
   ### 強参照によるインフライト状態の保持
@@ -91,16 +100,17 @@ text: |
 
   ## パラメータ詳細
 
-  | 内部定数 | 値 | 説明 |
+  | 名前 | 既定値 | 説明 |
   |---|---|---|
-  | `HERD_TIMEOUT` | `300.0` | 待機者が実行者の完了を待つ最大秒数 |
-  | `HERD_MAX_RETRIES` | `3` | 実行者が失敗またはタイムアウトした際のリトライ回数 |
+  | `bs.Spot(herd_timeout=)` | `None` | 待機者が実行者の完了を待つ上限（秒）。`None` は上限なし（実行者が終わるまで待つ）。正の数のみ指定できる（それ以外は `ValueError`） |
+  | `HERD_WARN_INTERVAL`（内部定数） | `300.0` | 待機が長引いていることを警告ログで知らせる間隔（秒）。待機は打ち切らない |
 
   ## エラーハンドリング
 
   - **実行者失敗**: 実行者が `Exception` を投げた場合、待機者全員にも同じ例外が伝播される。
   - **実行者の中断**: 実行者が `Exception` ではない `BaseException`（`asyncio.CancelledError`、`KeyboardInterrupt`、`SystemExit` など）で終了した場合、それは関数の結果ではないため**待機者と共有しない**。待機者は速やかに起床し、自分で実行をやり直す（待機者のうち 1 つが新しい実行者になる）。例: Web アプリでクライアント 1 件が切断しても、同じキーを待つ他のリクエストは `CancelledError` にならない。
-  - **タイムアウト**: タイムアウト時は待機を解除し、自らが実行者となって再試行（またはエラー）を試みる。
+  - **待機の上限**: 既定では待機を打ち切らない。実行者が正常に動き続けている限り、待機者だけを失敗させる理由がないため。`herd_timeout` を指定した場合、待機の開始から通算でその秒数を超えた待機者は `TimeoutError` を送出する。実行者は止まらず、インフライト状態にも触れない（実行者は完了すれば結果を保存する）。
+  - **関数が送出した `TimeoutError`**: 実行者の関数が `TimeoutError` を送出した場合、それは通常の例外として待機者全員に伝播する。待機の時間切れとは区別する（待機者が関数を再実行してはならない）。
 
   ## エッジケース
 

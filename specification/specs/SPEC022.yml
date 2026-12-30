@@ -20,21 +20,28 @@ text: |
   ## インターフェース
 
   ```python
-  def Spot(
-      name: str = "default",
-      storage_path: str | Path | None = None,
-      serializer: SerializerProtocol | None = None,
-      limiter: LimiterProtocol | None = None,
-      # ...その他の依存
-  ) -> core.Spot: ...
+  class Spot(core.Spot):          # beautyspot/__init__.py（ADR-068）
+      def __init__(
+          self,
+          name: str,
+          db: TaskDBMaintenable | None = None,
+          serializer: SerializerProtocol | None = None,
+          limiter: LimiterProtocol | None = None,
+          storage_backend: BlobStorageMaintenable | None = None,
+          # ...その他の依存と設定
+      ) -> None: ...
+
+  SpotType = core.Spot            # 以前からの型の名前。bs.Spot の基底クラス
   ```
+
+  `bs.Spot` は `core.Spot` を継承したクラスであり、**既定の部品の組み立てだけ**を受け持つ（メソッドは足さない）。`isinstance(spot, bs.Spot)` と型ヒントの `spot: bs.Spot` に使える。`bs.Spot(...)` で作ったオブジェクトは `bs.SpotType` でもある。
 
   ## 振る舞い
 
   1. **パス解決**: `storage_path` が未指定の場合、`.beautyspot/` 以下のプロジェクト名ディレクトリを使用する
   2. **DB初期化**: `SQLiteTaskDB` を生成し、マイグレーションを実行
   3. **ストレージ構成**: URI（`s3://`等）を判定し、適切な `BlobStorage` 実装を生成
-  4. **インスタンス化**: 全てのコンポーネントを `core.Spot` のコンストラクタに注入して返す
+  4. **初期化**: 全てのコンポーネントを `core.Spot` のコンストラクタ（`super().__init__`）に注入する。ここで `core.Spot` の引数の検証が失敗した場合、手順 2 で内部的に生成した DB を閉じてから例外を送出する（渡された DB は閉じない）
 
   ## パラメータ詳細
 
@@ -44,6 +51,8 @@ text: |
   | `blobs` | `.beautyspot/blobs/{name}/` |
   | `serializer` | `MsgpackSerializer()` |
   | `policy` | `ThresholdStoragePolicy` (閾値 `blob_threshold`、既定 1 MiB) |
+
+  `.beautyspot` は、`Spot` を作成した時点のカレントディレクトリから解決する。環境変数 `BEAUTYSPOT_DIR` が設定されている（空白以外の値を持つ）場合は、そのディレクトリを `.beautyspot` の代わりに使う（`~` は展開する。相対パスはカレントディレクトリから解決する）。値が既存のファイルを指している場合は `ValidationError` とする。`db=` / `storage_backend=` を明示した場合はそちらを優先する。この場所は `_fs.default_workspace()` の 1 か所で決め、ファクトリ・`SQLiteTaskDB()`（パス省略時）・CLI が共有する。
 
   ## エラーハンドリング
 

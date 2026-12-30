@@ -18,7 +18,11 @@ from functools import singledispatch
 from pathlib import PurePath
 from typing import Any, Union, Callable, Dict, ParamSpec
 
-from beautyspot.exceptions import ArgumentBindingError, KeyGenerationError
+from beautyspot.exceptions import (
+    ArgumentBindingError,
+    KeyGenerationError,
+    ValidationError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +42,53 @@ _TPFLAGS_IMMUTABLETYPE = 1 << 8
 def _unkeyable(obj: Any, reason: str) -> KeyGenerationError:
     """同一性を判定できない値に対する ``KeyGenerationError`` を組み立てる。"""
     obj_type = type(obj)
-    return KeyGenerationError(
+    detail = (
         f"Cannot derive a stable cache key from a value of type "
-        f"'{obj_type.__module__}.{obj_type.__qualname__}': {reason} "
+        f"'{obj_type.__module__}.{obj_type.__qualname__}': {reason}"
+    )
+    err = KeyGenerationError(
+        f"{detail} "
         "Exclude the argument with `keygen=KeyGen.ignore(...)`, pass a custom "
-        "`keygen=` function, or register a canonicalizer via "
+        "`keygen=` function, define `__beautyspot_key__()` on your class, or "
+        "register a canonicalizer via "
         "`beautyspot.cachekey.canonicalize.register(<type>)`."
+    )
+    # 対処方法を除いた本文。引数の役割 (`self` など) に応じた案内へ差し替えるために使う。
+    err._detail = detail  # type: ignore[attr-defined]
+    return err
+
+
+#: クラスが「このインスタンスを識別する値」を宣言するためのメソッド名 (ADR-066)。
+KEY_METHOD = "__beautyspot_key__"
+
+_INSTANCE_ADVICE = (
+    "This argument is the instance the method is bound to. If the result "
+    "depends on the instance, define `__beautyspot_key__(self)` on its class "
+    "and return the values that identify it, e.g. "
+    "`return (self.model, self.base_url)`. If the result does not depend on "
+    "the instance, exclude it with `keygen=KeyGen.ignore({name!r})`."
+)
+
+
+def _canonicalize_declared_key(obj: Any, key_method: Any) -> tuple:
+    """``__beautyspot_key__()`` が返した値で、インスタンスを識別する。
+
+    クラス名を含めるので、別のクラスが同じ値を返しても衝突しない。
+    """
+    obj_type = type(obj)
+    try:
+        declared = key_method(obj)
+    except KeyGenerationError:
+        raise
+    except Exception as e:
+        raise _unkeyable(
+            obj, f"its {KEY_METHOD}() raised {type(e).__name__}: {e}."
+        ) from e
+    return (
+        "__keyed__",
+        obj_type.__module__,
+        obj_type.__qualname__,
+        canonicalize(declared),
     )
 
 
@@ -163,10 +208,15 @@ def canonicalize(obj: Any) -> Any:
 
     Dispatch order for unregistered types:
     1. Primitives        → return as-is
-    2. Numpy-like arrays → tagged tuple via duck typing
-    3. pandas objects    → content hash (lazy; only when pandas is in use)
-    4. Object instances  → via __dict__ / __slots__ (pure-Python classes only)
-    5. Otherwise         → ``KeyGenerationError`` (fail closed)
+    2. ``__beautyspot_key__()`` → the value the class declares as its identity
+    3. Numpy-like arrays → tagged tuple via duck typing
+    4. pandas objects    → content hash (lazy; only when pandas is in use)
+    5. Object instances  → via __dict__ / __slots__ (pure-Python classes only)
+    6. Otherwise         → ``KeyGenerationError`` (fail closed)
+
+    ``__beautyspot_key__`` は、この既定のハンドラが扱う型 (通常のクラス、
+    dataclass、pydantic モデルなど) で有効。``dict`` / ``tuple`` / ``Enum`` の
+    ように専用のハンドラが登録されている型を継承したクラスでは使われない。
 
     同一性を確実に判定できない値を ``str()`` 等で代用することはしない。
     誤ったキャッシュヒットよりも、キャッシュしないことを選ぶ (ADR-055)。
@@ -188,9 +238,19 @@ def canonicalize(obj: Any) -> Any:
     if isinstance(obj, (float, str, bytes)):
         return obj
 
+    # クラスが同一性を宣言している場合は、それだけをキーにする (ADR-066)。
+    # 属性をすべて辿る方法は「全属性が同一性を表す」という推測であり、
+    # クライアントを保持するオブジェクト (識別できない) や、呼び出しのたびに
+    # 変わる属性を持つオブジェクト (毎回キーが変わる) では外れる。
+    key_method = getattr(type(obj), KEY_METHOD, None)
+    if key_method is not None:
+        return _canonicalize_declared_key(obj, key_method)
+
     if _is_ndarray_like(obj):
         try:
             return _canonicalize_ndarray(obj)
+        except KeyGenerationError:
+            raise
         except Exception as e:
             raise _unkeyable(obj, f"failed to read its raw bytes ({e}).") from e
 
@@ -537,19 +597,10 @@ def _canonicalize_partial(obj: functools.partial) -> tuple:
     )
 
 
-# ---------------------------------------------------------------------------
-# Optional: register numpy.ndarray directly when numpy is available
-# ---------------------------------------------------------------------------
-
-try:
-    import numpy as _np
-
-    @canonicalize.register(_np.ndarray)
-    def _canonicalize_np_ndarray(obj: _np.ndarray) -> tuple:
-        return _canonicalize_ndarray(obj)
-
-except ImportError:
-    pass
+# NumPy 配列は、既定のハンドラがダックタイピング (shape / dtype / tobytes) で
+# 処理する。ここで numpy を import して型を登録することはしない。インストール
+# されているだけで `import beautyspot` のたびに numpy が読み込まれてしまうため
+# (ADR-061: 任意の依存は、必要になったときにだけ参照する)。
 
 
 # ---------------------------------------------------------------------------
@@ -587,8 +638,34 @@ class KeyGenPolicy:
     def bind(self, func: Callable[P, Any]) -> Callable[P, str]:
         """
         Creates a key generation function bound to the specific signature of `func`.
+
+        Raises:
+            ValidationError: 戦略に指定した引数名が、関数の引数に存在しない場合。
+                綴りを間違えた ``KeyGen.ignore("verbos")`` が黙って無視され、
+                キャッシュが効かない原因に気づけなくなるのを防ぐ。関数が
+                ``**kwargs`` を受け取る場合は、どの名前が渡されるかを事前に
+                判定できないため検証しない。
         """
         sig = inspect.signature(func)
+
+        accepts_var_keyword = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        unknown = sorted(name for name in self.strategies if name not in sig.parameters)
+        if unknown and not accepts_var_keyword:
+            raise ValidationError(
+                f"keygen refers to {unknown}, which "
+                f"{'is not a parameter' if len(unknown) == 1 else 'are not parameters'}"
+                f" of '{getattr(func, '__qualname__', repr(func))}'. "
+                f"Its parameters are {list(sig.parameters)}."
+            )
+
+        # 先頭の引数が `self` / `cls` なら、メソッドが束縛されているインスタンスと
+        # みなす。この引数を識別できなかったときに、対処方法の案内を「ignore で
+        # 除外する」から「クラスで同一性を宣言する」に変えるためだけに使う
+        # (キーの作り方には影響しない)。
+        first = next(iter(sig.parameters), None)
+        instance_param = first if first in ("self", "cls") else None
 
         def _bound_keygen(*args: P.args, **kwargs: P.kwargs) -> str:
             # Bind arguments to names, applying defaults
@@ -623,6 +700,15 @@ class KeyGenPolicy:
                             "contains a circular reference or is nested too deeply."
                         ) from e
                     except KeyGenerationError as e:
+                        detail = getattr(e, "_detail", None)
+                        if name == instance_param and detail:
+                            # `self` を ignore で除外すると、インスタンスごとの違い
+                            # (モデル名や接続先) がキーから消え、別のインスタンスの
+                            # 結果が返る。まず同一性の宣言を案内する。
+                            raise KeyGenerationError(
+                                f"Argument '{name}': {detail} "
+                                + _INSTANCE_ADVICE.format(name=name)
+                            ) from e
                         raise KeyGenerationError(f"Argument '{name}': {e}") from e
 
             # Hash the accumulated list of canonical items
@@ -643,18 +729,36 @@ class KeyGen:
     PATH_STAT = Strategy.PATH_STAT
 
     @staticmethod
+    def _stat_or_missing(filepath: str) -> os.stat_result | None:
+        """ファイルの stat を返す。ファイルが**無いと確認できた**場合だけ ``None``。
+
+        ``os.path.exists`` は、権限がなくて確認できない場合にも ``False`` を返す。
+        「無い」と「分からない」を同じキーにすると、状態の違うファイルが同じ
+        キーになる。分からない場合はキャッシュしない (ADR-055)。
+        """
+        try:
+            return os.stat(filepath)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except (OSError, ValueError) as e:
+            raise KeyGenerationError(
+                f"Cannot derive a stable cache key: the file '{filepath}' could "
+                f"not be inspected ({type(e).__name__}: {e})."
+            ) from e
+
+    @staticmethod
     def from_path_stat(filepath: str) -> str:
         """Fast: path + size + mtime (SHA-256)"""
-        if not os.path.exists(filepath):
+        stat = KeyGen._stat_or_missing(filepath)
+        if stat is None:
             return f"MISSING_{filepath}"
-        stat = os.stat(filepath)
         identifier = f"{filepath}_{stat.st_size}_{stat.st_mtime}"
         return hashlib.sha256(identifier.encode()).hexdigest()
 
     @staticmethod
     def from_file_content(filepath: str) -> str:
         """Strict: file content hash (SHA-256)"""
-        if not os.path.exists(filepath):
+        if KeyGen._stat_or_missing(filepath) is None:
             return f"MISSING_{filepath}"
 
         hasher = hashlib.sha256()
@@ -665,8 +769,13 @@ class KeyGen:
             with open(filepath, "rb") as f:
                 while chunk := f.read(65536):
                     hasher.update(chunk)
-        except OSError:
-            return f"ERROR_{filepath}"
+        except OSError as e:
+            # 読めなかったファイルに固定のキーを与えると、内容が変わっても同じ
+            # キーになる。内容を識別できない以上、キャッシュしない (ADR-055)。
+            raise KeyGenerationError(
+                f"Cannot derive a stable cache key: the file '{filepath}' could "
+                f"not be read ({type(e).__name__}: {e})."
+            ) from e
         return hasher.hexdigest()
 
     @staticmethod
@@ -710,6 +819,31 @@ class KeyGen:
     def hash_items(items: list) -> str:
         """Helper to hash a list of canonicalized items."""
         return KeyGen._pack_and_hash(items)
+
+    @staticmethod
+    def from_custom_value(value: Any) -> str:
+        """利用者の ``keygen`` 関数が返した、文字列以外の値からキーを作る。
+
+        引数と同じ規則 (``canonicalize``) で正規化してからハッシュする。
+        ``str()`` での代用はしない (ADR-055 / ADR-063)。
+
+        Raises:
+            KeyGenerationError: 値から安定したキーを作れない場合。
+        """
+        try:
+            canonical = canonicalize(value)
+        except RecursionError as e:
+            raise KeyGenerationError(
+                "Cannot derive a stable cache key: the value returned by the "
+                "`keygen` function contains a circular reference or is nested "
+                "too deeply."
+            ) from e
+        except KeyGenerationError as e:
+            raise KeyGenerationError(
+                f"The value returned by the `keygen` function cannot be used as "
+                f"a cache key. Return a string, or a tuple of plain values. ({e})"
+            ) from e
+        return KeyGen._pack_and_hash(["__keygen__", canonical])
 
     # --- Factory Methods for Policies ---
 

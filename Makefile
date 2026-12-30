@@ -112,7 +112,7 @@ specification-serve: ## 仕様書のビルドとプレビュー
 # Release & Publish
 # ==============================================================================
 
-.PHONY: version build pypi-publish test-publish release
+.PHONY: version build check-dist test-publish release
 
 version:  ## 現在のバージョン（Gitタグ）を表示
 	@echo "Current version: $(VERSION)"
@@ -120,10 +120,8 @@ version:  ## 現在のバージョン（Gitタグ）を表示
 build: clean test ## パッケージをビルド（クリーンアップとテスト後）
 	uv build
 
-pypi-publish: build  ## PyPIに公開 (要 .env と PYPI_TOKEN)
-	@if [ ! -f .env ]; then echo "Error: .env not found"; exit 1; fi
-	@echo "Publishing version $(VERSION) to PyPI..."
-	@export $$(cat .env | grep -v '^#' | xargs) && uv publish --token $$PYPI_TOKEN
+check-dist:  ## dist/ の配布物の中身を検査
+	python3 tools/check_dist.py
 
 test-publish: build  ## TestPyPIに公開
 	@if [ ! -f .env ]; then echo "Error: .env not found"; exit 1; fi
@@ -132,7 +130,19 @@ test-publish: build  ## TestPyPIに公開
 	uv publish --token $$TEST_PYPI_TOKEN --publish-url https://test.pypi.org/legacy/
 	@$(MAKE) clean
 
-release: pypi-publish  ## 完全リリース（PyPI公開とタグのPush）
+# PyPI への公開は、手元からは行わない。タグを push すると、GitHub Actions
+# (.github/workflows/release.yml) が Trusted Publishing で公開する。長期間有効な
+# PyPI のトークンを .env に置く必要はない。
+#
+# 手順: 1) リリースするコミットに `git tag vX.Y.Z` を打つ  2) `make release`
+release:  ## リリース（検査してタグを push。公開は GitHub Actions が行う）
+	@if [ -n "$$(git status --porcelain --untracked-files=no)" ]; then \
+		echo "Error: tracked files have uncommitted changes (the version would not match the tag)"; exit 1; fi
+	@if [ "$$(git describe --tags --exact-match 2>/dev/null)" != "v$(VERSION)" ]; then \
+		echo "Error: HEAD is not tagged. Tag the release commit first: git tag vX.Y.Z"; exit 1; fi
+	@$(MAKE) build
+	python3 tools/check_dist.py --version $(VERSION)
 	@echo "Pushing tag v$(VERSION) to origin..."
 	git push origin v$(VERSION)
-	@echo "✓ Release $(VERSION) completed!"
+	@echo "✓ Tag v$(VERSION) pushed. GitHub Actions will publish to PyPI and create the release:"
+	@echo "  gh run watch --exit-status   (or the Actions tab on GitHub)"

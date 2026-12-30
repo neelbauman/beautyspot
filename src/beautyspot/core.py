@@ -6,11 +6,17 @@
 
 import atexit
 import asyncio
+import contextvars
+import copy
+import dataclasses
+import enum
 import hashlib
 import logging
 import functools
 import inspect
+import os
 import random
+import sys
 import threading
 import types
 import warnings
@@ -37,21 +43,25 @@ from typing import (
 )
 
 from beautyspot.maintenance import MaintenanceService
-from beautyspot.limiter import LimiterProtocol
+from beautyspot.limiter import LimiterProtocol, consume_all, consume_all_async
 from beautyspot.types import SaveErrorContext
 from beautyspot.lifecycle import (
     RetentionSpec,
+    _ForeverSentinel,
+    parse_retention,
 )
 from beautyspot.db import TaskDBCore, Flushable, Shutdownable
 from beautyspot.serializer import SerializerProtocol, TypeRegistryProtocol
-from beautyspot.cachekey import KeyGenPolicy, canonicalize
-from beautyspot.restore import Restorer
+from beautyspot.cachekey import KeyGen, KeyGenPolicy, canonicalize
+from beautyspot.restore import HIDES_CAUSE, Restorer
 from beautyspot.exceptions import (
     ArgumentBindingError,
     AmbiguousFunctionIdentityWarning,
     CacheBypassWarning,
     IncompatibleProviderError,
     KeyGenerationError,
+    SerializationError,
+    UntypedResultWarning,
     ValidationError,
 )
 from beautyspot.hooks import HookBase
@@ -80,6 +90,244 @@ _PRIMITIVE_TYPES = (bool, int, float, str, bytes, type(None))
 _code_digest_cache: "weakref.WeakKeyDictionary[types.CodeType, str]" = (
     weakref.WeakKeyDictionary()
 )
+
+
+# スクリプトとして実行されたモジュールに付く名前。`__mp_main__` は、
+# multiprocessing の spawn / forkserver で起動した子プロセスが、親の
+# メインモジュールを読み込み直すときに使う名前。
+_MAIN_MODULE_NAMES = ("__main__", "__mp_main__")
+
+
+def _stable_module_name(module: str) -> str:
+    """関数の識別子に使うモジュール名を返す (ADR-063)。
+
+    スクリプトとして実行されたモジュールの名前は、どのファイルでも
+    ``__main__`` になる。そのまま識別子に使うと、同じディレクトリにある別々の
+    スクリプトが定義した同名の関数が、同じキャッシュを共有して誤った結果を
+    返す。そこで ``__main__`` のときは、import したときと同じ名前を復元する。
+
+    * ``python -m pkg.mod`` → ``pkg.mod`` (``__spec__.name``)
+    * ``python path/to/script.py`` → ``script`` (ファイル名)
+    * ``python dir/`` (``__main__.py`` を実行) → ``dir.__main__``
+
+    これにより、``python a.py`` で作ったキャッシュを ``import a`` した側からも
+    利用できる。ノートブックや REPL、``python -c`` のようにファイルを持たない
+    場合は区別する手がかりが無いため、``__main__`` のままにする。
+    """
+    if module not in _MAIN_MODULE_NAMES:
+        return module
+    main = sys.modules.get(module)
+    spec_name = getattr(getattr(main, "__spec__", None), "name", None)
+    if isinstance(spec_name, str) and spec_name not in ("", *_MAIN_MODULE_NAMES):
+        return spec_name
+    file = getattr(main, "__file__", None)
+    # 標準入力から実行した場合の `<stdin>` などは、ファイルではない。
+    if isinstance(file, str) and file and not file.startswith("<"):
+        stem = os.path.splitext(os.path.basename(file))[0]
+        if stem == "__main__":
+            parent = os.path.basename(os.path.dirname(os.path.abspath(file)))
+            stem = f"{parent}.__main__" if parent else ""
+        if stem:
+            return stem
+    return "__main__"
+
+
+_NO_OWNER: Any = object()
+
+_CONSUME_CHAIN = "__beautyspot_consume__"
+
+
+def _loggable(err: BaseException) -> Any:
+    """ログに出す例外情報を返す (``logger.error(..., exc_info=...)`` に渡す)。
+
+    型への復元の失敗は、原因 (pydantic の検証エラーなど) の文面に、入力された値が
+    入りうる。その場合は、原因を連鎖させない写しを渡して、ログに値が出ないように
+    する。呼び出し元へ送出される例外そのものは変えない (原因は残る)。
+    """
+    if not getattr(err, HIDES_CAUSE, False):
+        return (type(err), err, err.__traceback__)
+    shown = copy.copy(err)
+    shown.__traceback__ = err.__traceback__
+    shown.__cause__ = None
+    shown.__suppress_context__ = True
+    return (type(shown), shown, shown.__traceback__)
+
+
+class _ConsumeChain(NamedTuple):
+    """``consume`` のラッパーが持つ、何を消費するかの情報。
+
+    ``functools.wraps`` は関数の属性を外側のラッパーへ複製する。``mark`` のラッパーに
+    複製されたものを「consume のラッパーだ」と取り違えないよう、``wrapper`` に
+    この情報の持ち主を記録しておき、本人かどうかを確かめる。
+    """
+
+    wrapper: Any  # この情報を持つラッパー自身
+    target: Callable  # 包まれている元の関数
+    limits: tuple  # (リミッターを返す関数, cost) の組
+
+
+class _HerdShared:
+    """同じキーを待っている呼び出しへ、実行者が渡すもの。
+
+    ``data`` (保存用のバイト列) があれば、待機者はそこから各自の値を読み戻す。
+    無ければ (保存できない値だった場合)、``value`` をそのまま受け取る。
+    """
+
+    __slots__ = ("value", "data", "serializer")
+
+    def __init__(self, value: Any, data: Optional[bytes], serializer: Any):
+        self.value = value
+        self.data = data
+        self.serializer = serializer
+
+# いま実行中のキー (キャッシュの識別子, cache_key) の集合。
+#
+# mark 済みの関数をもう一度 mark する (`spot.mark(marked)`、`cached_run(marked)`、
+# `spot.mark(obj.marked_method)` など) と、外側と内側が同じキーになる。内側は
+# 「同じキーを実行中の呼び出し」= 自分自身の完了を待ってしまい、止まる。
+# 実行中のキーの内側から同じキーが呼ばれた場合は、待たずに関数を直接実行する
+# (保存は外側が行う)。
+#
+# ContextVar なので、スレッドごと・asyncio のタスクごとに独立している。
+# 実行中に作られたタスクは値を引き継ぐが、その場合も「キャッシュせずに実行する」
+# だけで、結果は正しい。
+_executing: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
+    "beautyspot_executing", default=frozenset()
+)
+
+
+@contextmanager
+def _mark_executing(key: tuple[int, str]) -> Iterator[None]:
+    token = _executing.set(_executing.get() | {key})
+    try:
+        yield
+    finally:
+        _executing.reset(token)
+
+# partial(partial(method)) のような入れ子を辿る上限 (自己参照による無限ループの防止)
+_MAX_UNBIND_DEPTH = 32
+
+
+class _Unbound(NamedTuple):
+    """callable を「元の関数」と「あらかじめ束縛されている値」に分解したもの。
+
+    ``func(*a, **k)`` は ``target(*pre_args, *a, **{**pre_kwargs, **k})`` と等しい。
+    """
+
+    target: Any  # 識別子・シグネチャ・戻り値アノテーションの基準になる関数
+    pre_args: tuple
+    pre_kwargs: dict
+    owner: Any  # C 実装の束縛メソッド (`"abc".upper` など) の対象。無ければ _NO_OWNER
+
+
+def _unbind(func: Any) -> _Unbound:
+    """束縛メソッド・``functools.partial``・callable インスタンスを分解する (ADR-066)。
+
+    束縛されている値は「見えない引数」である。``client_a.fetch`` と
+    ``client_b.fetch`` は同じ関数 (``Client.fetch``) だが、結果は ``self`` に
+    依存する。これをキーに含めないと、別のインスタンスの結果が返る。そこで、
+    束縛された値を通常の引数と同じに扱う。
+
+    * ``obj.method``            → ``Class.method`` に ``obj`` を第 1 引数として渡した呼び出し
+    * ``partial(f, 1, k=2)``    → ``f`` に ``1`` と ``k=2`` を渡した呼び出し
+    * ``obj`` (``__call__`` 持ち) → ``Class.__call__`` に ``obj`` を渡した呼び出し
+
+    その結果、``@spot.mark`` をメソッド定義に付けた場合と、
+    ``spot.cached_run(obj.method)`` とが、同じ識別子・同じキーになる。
+    """
+    target = func
+    pre_args: tuple = ()
+    pre_kwargs: dict = {}
+    for _ in range(_MAX_UNBIND_DEPTH):
+        if isinstance(target, functools.partial):
+            pre_args = tuple(target.args) + pre_args
+            pre_kwargs = {**target.keywords, **pre_kwargs}
+            target = target.func
+        elif isinstance(target, types.MethodType):
+            pre_args = (target.__self__,) + pre_args
+            target = target.__func__
+        elif isinstance(target, (types.FunctionType, types.BuiltinFunctionType, type)):
+            break
+        else:
+            # `functools.update_wrapper` を使ったクラス製のデコレータは、包んでいる
+            # 関数として振る舞う (名前・シグネチャ・アノテーションを引き継ぐ)。
+            # 関数で書いたデコレータと同じく、そのまま関数として扱う。
+            if hasattr(target, "__wrapped__"):
+                break
+            call = getattr(type(target), "__call__", None)
+            if not isinstance(call, types.FunctionType):
+                break
+            pre_args = (target,) + pre_args
+            target = call
+
+    owner = _NO_OWNER
+    if isinstance(target, types.BuiltinFunctionType):
+        bound_to = getattr(target, "__self__", None)
+        # モジュールの関数 (`math.sqrt`) の __self__ はモジュール自身なので除く
+        if bound_to is not None and not isinstance(bound_to, types.ModuleType):
+            owner = bound_to
+    return _Unbound(target, pre_args, pre_kwargs, owner)
+
+
+_RESULT_NOTE = (
+    "beautyspot: the function had already returned when saving failed; "
+    "its return value is available as `.result` on this exception."
+)
+
+
+def _attach_result(err: BaseException, result: Any) -> None:
+    """保存の失敗を表す例外に、関数の戻り値を ``result`` 属性として持たせる。
+
+    例外の種類は問わない (保存できない値の `SerializationError` も、DB への
+    書き込みに失敗した `sqlite3.OperationalError` も同じ)。同じ例外が複数の
+    経路を通っても、最初に付けた値を保つ。
+    """
+    if getattr(err, "_beautyspot_has_result", False):
+        return
+    try:
+        setattr(err, "result", result)
+        setattr(err, "_beautyspot_has_result", True)
+        err.add_note(_RESULT_NOTE)
+    except Exception:
+        # 属性を持てない例外 (__slots__ など)。元の例外をそのまま送出する。
+        pass
+
+
+def _lost_structure(raw: Any, value: Any) -> Optional[type]:
+    """``raw`` が構造化された値で、``value`` がプレーンなデータになっていれば、元の型を返す。
+
+    対象は pydantic モデル・dataclass・NamedTuple・Enum。`tuple` → `list` や
+    `set` → `list` は対象にしない (どの関数でも起きるため、警告が読まれなくなる)。
+    pydantic は import せず、属性で判定する。
+    """
+    if type(raw) is type(value):
+        return None
+    tp = type(raw)
+    structured = (
+        isinstance(raw, enum.Enum)
+        or (dataclasses.is_dataclass(raw) and not isinstance(raw, type))
+        or (isinstance(raw, tuple) and hasattr(tp, "_fields"))
+        or (hasattr(tp, "model_fields") and hasattr(tp, "model_validate"))
+    )
+    if not structured:
+        return None
+    # アノテーションが基底クラスを指している場合など、別の構造化された型に
+    # 復元されているなら、利用者が選んだ結果なので知らせない。
+    if not isinstance(
+        value, (dict, list, str, bytes, int, float, bool, type(None))
+    ) or isinstance(value, enum.Enum):
+        return None
+    return tp
+
+
+def _display_name(func: Any) -> str:
+    """ログ・フック・DB の ``func_name`` に使う短い名前。
+
+    ``functools.partial`` や callable インスタンスは ``__name__`` を持たないため、
+    分解した先の関数の名前を使う。
+    """
+    name = getattr(_unbind(func).target, "__name__", None)
+    return name if isinstance(name, str) and name else type(func).__name__
 
 
 def _code_fingerprint(code: types.CodeType) -> list:
@@ -265,7 +513,8 @@ class Spot:
     """タスク管理、シリアライズ、キャッシュとストレージを含むリソース管理を行うメインクラス。
 
     依存オブジェクト（CacheManagerやLimiterProtocolなど）を注入して初期化されます。
-    通常は直接インスタンス化せず、`bs.Spot(...)` ファクトリ関数を通じて使用することが推奨されます。
+    通常は直接インスタンス化せず、既定の部品を組み立てる `bs.Spot(...)`（このクラスを継承した
+    薄いクラス）を通じて使用することが推奨されます。
 
     Args:
         name (str): Spotインスタンスの名前。
@@ -279,6 +528,10 @@ class Spot:
         strict_keys (bool, optional): 引数から安定したキャッシュキーを生成できない場合の動作。
             False（デフォルト）ではその呼び出しだけキャッシュをバイパスして関数を実行し、
             ``CacheBypassWarning`` を発行する。True では ``KeyGenerationError`` を送出する。
+        herd_timeout (Optional[float], optional): 同じ引数の呼び出しが実行中のとき、
+            その結果を待つ上限 (秒)。None (既定) では、実行中の呼び出しが終わるまで待つ。
+            上限を超えると、待っていた側が ``TimeoutError`` を送出する (実行中の呼び出しは
+            止まらない)。
     """
 
     def __init__(
@@ -295,9 +548,20 @@ class Spot:
         ] = None,
         _owns_db: bool = False,
         strict_keys: bool = False,
+        herd_timeout: Optional[float] = None,
     ) -> None:
         self.name = name
         self._strict_keys = strict_keys
+        if herd_timeout is not None and (
+            isinstance(herd_timeout, bool)
+            or not isinstance(herd_timeout, (int, float))
+            or not herd_timeout > 0
+        ):
+            raise ValueError(
+                "herd_timeout must be a positive number of seconds, or None to "
+                "wait until the running call finishes"
+            )
+        self._herd_timeout = herd_timeout
         if not (0.0 <= gc_probability <= 1.0):
             raise ValueError("gc_probability must be between 0.0 and 1.0")
         self.gc_probability = gc_probability
@@ -338,6 +602,7 @@ class Spot:
         self._closure_snapshots: dict[tuple[types.CodeType, Any], dict[str, Any]] = {}
         self._closure_lock = threading.Lock()
         self._bypass_logged: set[str] = set()
+        self._untyped_warned: set[str] = set()
 
         self._active_futures: set = set()
         self._futures_lock = threading.Lock()
@@ -514,12 +779,22 @@ class Spot:
         基本は ``モジュール名.qualname``。関数のソースはハッシュしない
         （ロジック変更時の無効化は ``version=`` で明示する設計）。
 
+        スクリプトとして実行されたモジュール (``__main__``) は、import したときと
+        同じ名前に読み替える (``_stable_module_name``)。別々のスクリプトの
+        同名の関数が、同じキャッシュを共有しないようにするため (ADR-063)。
+
         lambda だけは例外で、名前がすべて ``<lambda>`` になり別々の lambda を
         区別できないため、バイトコードの要約を付加する。これにより、同じスコープで
         定義した 2 つの異なる lambda が同じキャッシュを共有して誤った結果を返す
         ことを防ぐ。
+
+        束縛メソッド・``functools.partial``・callable インスタンスは、元の関数の
+        識別子を使う (``_unbind``)。束縛されている値は、識別子ではなくキーに入る。
         """
-        module = getattr(func, "__module__", None) or func.__class__.__module__
+        func = _unbind(func).target
+        module = _stable_module_name(
+            getattr(func, "__module__", None) or func.__class__.__module__
+        )
         qualname = getattr(func, "__qualname__", None) or func.__class__.__qualname__
         identifier = f"{module}.{qualname}"
         code = getattr(func, "__code__", None)
@@ -644,19 +919,60 @@ class Spot:
             raise IncompatibleProviderError("Cannot specify both 'keygen' and 'input_key_fn'.")
         if input_key_fn is not None:
             warnings.warn("`input_key_fn` is deprecated, use `keygen` instead.", DeprecationWarning, stacklevel=3)
-        target = keygen or input_key_fn
-        if isinstance(target, KeyGenPolicy):
-            return target.bind(func)
-        if target is None:
+        spec = keygen or input_key_fn
+        if spec is not None and not isinstance(spec, KeyGenPolicy):
+            # 利用者のキー関数。呼び出しの引数だけを受け取る (束縛されている値を
+            # キーに含めるかどうかも含めて、利用者の責任になる)。
+            return spec
+
+        unbound = _unbind(func)
+        inner: Optional[Callable]
+        if spec is not None:
+            inner = spec.bind(unbound.target)
+        else:
             # 既定: 引数をシグネチャに束縛し、既定値を適用してからキーにする。
             # `f(3)` / `f(x=3)` / 既定値を省略した呼び出しが同じキーになる (ADR-059)。
             try:
-                return KeyGenPolicy({}).bind(func)
+                inner = KeyGenPolicy({}).bind(unbound.target)
             except (TypeError, ValueError):
                 # シグネチャを取得できない callable (一部の組み込み関数など)。
                 # 位置引数・キーワード引数をそのままキーにする方式へフォールバックする。
-                return None
-        return target
+                inner = None
+
+        pre_args, pre_kwargs, owner = unbound.pre_args, unbound.pre_kwargs, unbound.owner
+        if not pre_args and not pre_kwargs and owner is _NO_OWNER:
+            return inner  # 通常の関数 (None のときは make_cache_key が既定の方式を使う)
+
+        # 束縛されている値を、通常の引数として渡す (ADR-066)
+        def _with_bound_values(*args: Any, **kwargs: Any) -> str:
+            all_args = pre_args + args
+            all_kwargs = {**pre_kwargs, **kwargs} if pre_kwargs else kwargs
+            if inner is not None:
+                return inner(*all_args, **all_kwargs)
+            return KeyGen._default(all_args, all_kwargs)
+
+        if owner is _NO_OWNER:
+            return _with_bound_values
+
+        # C 実装の束縛メソッド (`pattern.match` など)。シグネチャに self が現れない
+        # ため、対象のオブジェクトを別枠でキーに加える。
+        def _with_owner(*args: Any, **kwargs: Any) -> str:
+            try:
+                owner_form = canonicalize(owner)
+            except RecursionError as e:
+                raise KeyGenerationError(
+                    "Cannot derive a stable cache key: the object the method is "
+                    "bound to contains a circular reference or is nested too deeply."
+                ) from e
+            except KeyGenerationError as e:
+                raise KeyGenerationError(
+                    f"The object the method is bound to: {e}"
+                ) from e
+            return KeyGen.hash_items(
+                ["__bound__", owner_form, _with_bound_values(*args, **kwargs)]
+            )
+
+        return _with_owner
 
     def register(
         self,
@@ -833,11 +1149,11 @@ class Spot:
         retention: RetentionSpec,
     ) -> dict:
         expires_at = self.cache.calculate_expires_at(
-            func_identifier, func.__name__, retention
+            func_identifier, _display_name(func), retention
         )
         return {
             "cache_key": cache_key,
-            "func_name": func.__name__,
+            "func_name": _display_name(func),
             "func_identifier": func_identifier,
             "input_id": str(input_id),
             "version": version,
@@ -865,7 +1181,10 @@ class Spot:
                 "A cached value for '%s' could not be restored to its annotated "
                 "return type and is treated as a cache miss: %s",
                 func_identifier,
-                e,
+                # beautyspot 自身のメッセージは値の中身を含まない。それ以外
+                # (独自のデコーダが送出した例外など) は、文面に値が入りうるので
+                # 種類の名前だけを出す。
+                e if isinstance(e, SerializationError) else type(e).__name__,
             )
             return CACHE_MISS
 
@@ -882,9 +1201,40 @@ class Spot:
     def _herd_result(
         self, restorer: Optional[Restorer], value: Any, func_identifier: str
     ) -> Any:
-        """Herd の待機者が受け取った値を復元する (復元は冪等)。"""
+        """Herd の待機者が受け取った値を、呼び出し元へ返す値にする。
+
+        実行者が保存用のバイト列を共有している場合は、**待機者ごとに読み戻す**。
+        キャッシュヒットのときと同じ経路になり、待機者はそれぞれ別のオブジェクトを
+        受け取る。実行者の値をそのまま渡すと、同時に呼び出した全員が同じ
+        オブジェクトを共有し、1 人の書き換えが他の全員に見える (キャッシュヒットの
+        ときは毎回別のコピーが返るので、タイミングによって挙動が変わる)。
+        """
+        if isinstance(value, _HerdShared):
+            if value.data is not None:
+                try:
+                    fresh = value.serializer.loads(value.data)
+                    restored = self._restore_or_miss(restorer, fresh, func_identifier)
+                    if restored is not CACHE_MISS:
+                        return restored
+                except Exception as e:
+                    logger.debug(
+                        "Could not rebuild a shared result for %s: %s", func_identifier, e
+                    )
+            # 保存できない値だった場合など。共有できるバイト列が無いので、
+            # 実行者が受け取ったのと同じオブジェクトを渡す。
+            return value.value
         restored = self._restore_or_miss(restorer, value, func_identifier)
         return value if restored is CACHE_MISS else restored
+
+    def _herd_share(
+        self,
+        res: Any,
+        save_kwargs: Optional[dict],
+        serializer: Optional[SerializerProtocol],
+    ) -> "_HerdShared":
+        """実行者が、同じキーを待っている呼び出しへ渡すものを作る。"""
+        data = save_kwargs.get("data_bytes") if save_kwargs is not None else None
+        return _HerdShared(res, data, serializer or self.cache.serializer)
 
     def _encode_for_save(
         self,
@@ -906,7 +1256,7 @@ class Spot:
         (保存はスキップされ、関数の戻り値がそのまま返る)。
         """
         save_kwargs: dict = {
-            "func_name": func.__name__,
+            "func_name": _display_name(func),
             "cache_key": ctx.cache_key,
             "input_id": str(ctx.input_id),
             "version": ctx.version,
@@ -961,7 +1311,7 @@ class Spot:
                 )
                 future = bg_loop.submit(coro)
                 if future is None:
-                    self._notify_save_discarded(save_kwargs)
+                    # 通知は下の except で 1 回だけ行う。
                     raise RuntimeError(
                         f"Cache save for '{save_kwargs.get('func_name')}' "
                         "was discarded because the background loop is shutting down."
@@ -969,6 +1319,8 @@ class Spot:
                 else:
                     await asyncio.wrap_future(future)
             except Exception as e:
+                # `_save_result_async(safe=False)` は通知せずに送出するので、
+                # 1 件の失敗につき `on_save_error` が呼ばれるのはここでの 1 回だけ。
                 self._handle_save_error(e, save_kwargs)
                 raise
         else:
@@ -1003,6 +1355,54 @@ class Spot:
         # stacklevel=4: _on_unkeyable ← _execute_* ← wrapper ← ユーザーの呼び出し箇所
         warnings.warn(message, CacheBypassWarning, stacklevel=4)
 
+    def _warn_if_untyped(
+        self,
+        func_identifier: str,
+        raw: Any,
+        value: Any,
+        *,
+        verb: str = "returned",
+        stacklevel: int = 4,
+    ) -> None:
+        """構造化された値がプレーンなデータになって返ることを、関数ごとに 1 度だけ知らせる。
+
+        結果はクラス名を付けずに保存し、戻り値アノテーションが指す型に復元する
+        (ADR-059)。アノテーションがその型を指していないと、利用者は pydantic
+        モデルを返したつもりで dict を受け取る。初回とキャッシュヒットで同じ値を
+        返す原則は変えず、黙って型が変わる状態だけをなくす。
+        """
+        if type(raw) is type(value):
+            # 型が保たれている (プリミティブ・dict・復元済みの値)。大半はここで終わる。
+            if not (type(raw) in (list, tuple) and raw and value):
+                return
+            lost, hint = _lost_structure(raw[0], value[0]), "list[{}]"
+        else:
+            lost, hint = _lost_structure(raw, value), "{}"
+        if lost is None:
+            return
+        with self._closure_lock:
+            if func_identifier in self._untyped_warned:
+                return
+            self._untyped_warned.add(func_identifier)
+        name = lost.__name__
+        in_list = hint != "{}"
+        annotation = hint.format(name)
+        if verb == "yielded":
+            annotation = f"Iterator[{annotation}]"
+        got = type(value[0] if in_list else value).__name__
+        message = (
+            f"'{func_identifier}' {verb} "
+            f"{'a ' + type(raw).__name__ + ' of ' + name if in_list else 'an instance of ' + name}"
+            f", but no return annotation identifies that type (it is missing, "
+            f"could not be resolved, or allows several types), so the value "
+            f"is returned as plain data ({'list of ' + got if in_list else got}), "
+            f"on this call and on every cache hit. Annotate the return type "
+            f"(`-> {annotation}`) to get {name} back. "
+            "This is reported once per function."
+        )
+        logger.warning(message)
+        warnings.warn(message, UntypedResultWarning, stacklevel=stacklevel)
+
     def _execute_sync(
         self,
         func: Callable,
@@ -1036,11 +1436,15 @@ class Spot:
         except KeyGenerationError as e:
             self._on_unkeyable(func, e)
             return func(*args, **kwargs)
+        executing_key = (id(self.cache), ctx.cache_key)
+        if executing_key in _executing.get():
+            # 同じキーの実行の内側からの呼び出し (二重の mark)。待つと止まる。
+            return func(*args, **kwargs)
         self._dispatch_hooks(
             hooks,
             "pre_execute",
             PreExecuteContext(
-                func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
+                _display_name(func), str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
             ),
         )
         cached = self._get_cached(
@@ -1051,7 +1455,7 @@ class Spot:
                 hooks,
                 "on_cache_hit",
                 self._build_cache_hit_context(
-                    func.__name__,
+                    _display_name(func),
                     ctx.input_id,
                     ctx.cache_key,
                     args,
@@ -1062,7 +1466,12 @@ class Spot:
             )
             return cached
 
-        with self.cache.herd_sync(ctx.cache_key, serializer) as herd:
+        with self.cache.herd_sync(
+            ctx.cache_key,
+            serializer,
+            timeout=self._herd_timeout,
+            label=_display_name(func),
+        ) as herd:
             if not herd.is_executor:
                 if herd.is_error:
                     raise herd.result
@@ -1071,7 +1480,7 @@ class Spot:
                     hooks,
                     "on_cache_hit",
                     self._build_cache_hit_context(
-                        func.__name__,
+                        _display_name(func),
                         ctx.input_id,
                         ctx.cache_key,
                         args,
@@ -1083,17 +1492,20 @@ class Spot:
                 return shared
 
             try:
-                raw = func(*args, **kwargs)
+                with _mark_executing(executing_key):
+                    raw = func(*args, **kwargs)
                 # 保存形式から復元した値を返す。初回とキャッシュヒット時で
                 # 同じ値になることを保証する (ADR-059)。
                 res, save_kwargs = self._encode_for_save(
                     func, ctx, raw, serializer, retention, restorer
                 )
+                # stacklevel=4: _warn_if_untyped ← _execute_sync ← wrapper ← 呼び出し箇所
+                self._warn_if_untyped(ctx.func_identifier, raw, res)
                 self._dispatch_hooks(
                     hooks,
                     "on_cache_miss",
                     CacheMissContext(
-                        func.__name__,
+                        _display_name(func),
                         str(ctx.input_id),
                         ctx.cache_key,
                         args,
@@ -1102,7 +1514,9 @@ class Spot:
                         ctx.version,
                     ),
                 )
-                herd.result_box.append((True, res))
+                herd.result_box.append(
+                    (True, self._herd_share(res, save_kwargs, serializer))
+                )
 
                 # 同期モード(save_sync=True)の場合はキャッシュ保存エラーを伝播させる
                 if save_kwargs is not None:
@@ -1177,12 +1591,11 @@ class Spot:
             value = use_serializer.loads(use_serializer.dumps(raw))
             if restorer is not None:
                 value = restorer(value)
-            return value, True
         except Exception as e:
             self._handle_save_error(
                 e,
                 {
-                    "func_name": func.__name__,
+                    "func_name": _display_name(func),
                     "cache_key": ctx.cache_key,
                     "input_id": str(ctx.input_id),
                     "version": ctx.version,
@@ -1192,6 +1605,11 @@ class Spot:
             if ctx.save_sync:
                 raise
             return raw, False
+        # ジェネレータの内側なので、呼び出し箇所は指せない (stacklevel=2)。
+        self._warn_if_untyped(
+            ctx.func_identifier, raw, value, verb="yielded", stacklevel=2
+        )
+        return value, True
 
     def _stream_save_kwargs(
         self,
@@ -1265,7 +1683,7 @@ class Spot:
             hooks,
             "pre_execute",
             PreExecuteContext(
-                func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
+                _display_name(func), str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
             ),
         )
         cached = self._get_cached_stream(
@@ -1276,7 +1694,7 @@ class Spot:
                 hooks,
                 "on_cache_hit",
                 self._build_cache_hit_context(
-                    func.__name__,
+                    _display_name(func),
                     ctx.input_id,
                     ctx.cache_key,
                     args,
@@ -1313,7 +1731,7 @@ class Spot:
                 hooks,
                 "on_cache_miss",
                 CacheMissContext(
-                    func.__name__,
+                    _display_name(func),
                     str(ctx.input_id),
                     ctx.cache_key,
                     args,
@@ -1377,7 +1795,7 @@ class Spot:
             hooks,
             "pre_execute",
             PreExecuteContext(
-                func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
+                _display_name(func), str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
             ),
             loop,
             executor,
@@ -1395,7 +1813,7 @@ class Spot:
                 hooks,
                 "on_cache_hit",
                 self._build_cache_hit_context(
-                    func.__name__,
+                    _display_name(func),
                     ctx.input_id,
                     ctx.cache_key,
                     args,
@@ -1430,7 +1848,7 @@ class Spot:
                 hooks,
                 "on_cache_miss",
                 CacheMissContext(
-                    func.__name__,
+                    _display_name(func),
                     str(ctx.input_id),
                     ctx.cache_key,
                     args,
@@ -1492,13 +1910,17 @@ class Spot:
         except KeyGenerationError as e:
             self._on_unkeyable(func, e)
             return await func(*args, **kwargs)
+        executing_key = (id(self.cache), ctx.cache_key)
+        if executing_key in _executing.get():
+            # 同じキーの実行の内側からの呼び出し (二重の mark)。待つと止まる。
+            return await func(*args, **kwargs)
         loop = asyncio.get_running_loop()
         _, executor = self._ensure_bg_resources()
         await self._dispatch_hooks_async(
             hooks,
             "pre_execute",
             PreExecuteContext(
-                func.__name__, str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
+                _display_name(func), str(ctx.input_id), ctx.cache_key, args, ctx.hook_kwargs
             ),
             loop,
             executor,
@@ -1516,7 +1938,7 @@ class Spot:
                 hooks,
                 "on_cache_hit",
                 self._build_cache_hit_context(
-                    func.__name__,
+                    _display_name(func),
                     ctx.input_id,
                     ctx.cache_key,
                     args,
@@ -1530,17 +1952,29 @@ class Spot:
             return cached
 
         async with self.cache.herd_async(
-            ctx.cache_key, serializer, loop, executor
+            ctx.cache_key,
+            serializer,
+            loop,
+            executor,
+            timeout=self._herd_timeout,
+            label=_display_name(func),
         ) as herd:
             if not herd.is_executor:
                 if herd.is_error:
                     raise herd.result
-                shared = self._herd_result(restorer, herd.result, ctx.func_identifier)
+                # 読み戻しは CPU 処理なので、イベントループを塞がないようにする
+                shared = await loop.run_in_executor(
+                    executor,
+                    self._herd_result,
+                    restorer,
+                    herd.result,
+                    ctx.func_identifier,
+                )
                 await self._dispatch_hooks_async(
                     hooks,
                     "on_cache_hit",
                     self._build_cache_hit_context(
-                        func.__name__,
+                        _display_name(func),
                         ctx.input_id,
                         ctx.cache_key,
                         args,
@@ -1554,7 +1988,8 @@ class Spot:
                 return shared
 
             try:
-                raw = await func(*args, **kwargs)
+                with _mark_executing(executing_key):
+                    raw = await func(*args, **kwargs)
                 # シリアライズと復元は CPU 処理なので、イベントループを塞がないよう
                 # エグゼキュータで行う。
                 res, save_kwargs = await loop.run_in_executor(
@@ -1567,11 +2002,12 @@ class Spot:
                     retention,
                     restorer,
                 )
+                self._warn_if_untyped(ctx.func_identifier, raw, res)
                 await self._dispatch_hooks_async(
                     hooks,
                     "on_cache_miss",
                     CacheMissContext(
-                        func.__name__,
+                        _display_name(func),
                         str(ctx.input_id),
                         ctx.cache_key,
                         args,
@@ -1582,7 +2018,9 @@ class Spot:
                     loop,
                     executor,
                 )
-                herd.result_box.append((True, res))
+                herd.result_box.append(
+                    (True, self._herd_share(res, save_kwargs, serializer))
+                )
 
                 # 同期モード(save_sync=True)の場合はキャッシュ保存エラーを伝播させる
                 if save_kwargs is not None:
@@ -1608,9 +2046,13 @@ class Spot:
                 self._trigger_auto_eviction()
 
     def _handle_save_error(self, err: BaseException | Exception, save_kwargs: dict) -> None:
+        # 関数は実行済み (課金済み) なので、戻り値を例外に持たせる。`save_sync=True`
+        # では、この例外が呼び出し元へ送出される。結果を捨てずに済むようにする。
+        if "result" in save_kwargs:
+            _attach_result(err, save_kwargs["result"])
         logger.error(
             f"Cache save failed for '{save_kwargs.get('func_name')}': {err}",
-            exc_info=True,
+            exc_info=_loggable(err),
         )
         if self.on_save_error:
             try:
@@ -1661,6 +2103,12 @@ class Spot:
             await loop.run_in_executor(executor, functools.partial(target, **kwargs))
         except (asyncio.CancelledError, RuntimeError) as e:
             # Executor might be forcibly shut down during program exit or Spot.shutdown(save_sync=False)
+            if not safe and not isinstance(e, asyncio.CancelledError):
+                # 呼び出し元 (`_persist_result_async`) が通知する。ここでも通知すると
+                # `on_save_error` が同じ失敗に対して 2 回呼ばれる。
+                # (CancelledError は呼び出し元の `except Exception` に掛からないため、
+                #  下で通知してから送出する)
+                raise
             msg = f"Background save for '{kwargs.get('func_name')}' cancelled during shutdown."
             logger.warning(msg)
             self._handle_save_error(e, kwargs)
@@ -1674,18 +2122,56 @@ class Spot:
             self._handle_save_error(e, kwargs)
 
     def consume(
-        self, cost: Union[int, Callable] = 1
+        self,
+        cost: Union[int, Callable] = 1,
+        *,
+        limiter: Optional[LimiterProtocol] = None,
     ) -> Callable[[Callable[P, R]], Callable[P, R]]:
         """関数実行前にレートリミッターのトークンを消費するデコレータ。
 
         Args:
             cost (Union[int, Callable], optional): 消費するコスト。整数、または実行時の引数を受け取りコストを計算する関数を指定可能。デフォルトは1。
+            limiter (Optional[LimiterProtocol], optional): 消費するリミッター。省略すると、
+                この Spot のリミッター (``tokens_per_minute``) を使う。複数の上限
+                (リクエスト数とトークン数など) を守るには、``consume`` を重ねて、
+                それぞれに別のリミッターを渡す。重ねた ``consume`` は 1 回の予約に
+                まとめられ、すべての上限を満たす時刻まで 1 度だけ待つ。
 
         Returns:
             Callable: デコレートされた関数。
         """
+        if limiter is not None and not (
+            callable(getattr(limiter, "consume", None))
+            and callable(getattr(limiter, "consume_async", None))
+        ):
+            raise ValidationError(
+                "`limiter` must provide consume(cost) and consume_async(cost) "
+                f"(for example bs.Gcra(60)), got {type(limiter).__name__}"
+            )
+
+        def resolve() -> Any:
+            # Spot のリミッターは、呼び出しのたびに見る (後から差し替えられるように)
+            return limiter if limiter is not None else self.limiter
+
         def decorator(func: Any) -> Any:
-            is_async = inspect.iscoroutinefunction(func)
+            limits: tuple[tuple[Callable[[], Any], Any], ...] = ((resolve, cost),)
+
+            # 重ねられた consume は、1 つにまとめる。別々のラッパーのまま順番に
+            # 待つと、内側のリミッターに待たされた呼び出しが、外側のリミッターが
+            # 割り当てた時刻より後に実行され、後ろに並んだ呼び出しがまとめて流れる
+            # (外側の上限を守れない)。まとめておけば、全部を同じ瞬間に予約できる。
+            chain = getattr(func, _CONSUME_CHAIN, None)
+            if isinstance(chain, _ConsumeChain) and chain.wrapper is func:
+                limits = limits + chain.limits
+                func = chain.target
+
+            def charges(args: tuple, kwargs: dict) -> list[tuple[Any, Any]]:
+                return [
+                    (get(), c(*args, **kwargs) if callable(c) else c)
+                    for get, c in limits
+                ]
+
+            wrapper: Any
 
             # ジェネレータ関数は、ラップ後もジェネレータ関数のままにする。
             # (`mark` がストリーミングとして扱えるように。トークンの消費は、
@@ -1694,39 +2180,42 @@ class Spot:
 
                 @functools.wraps(func)
                 def gen_wrapper(*args, **kwargs):
-                    self.limiter.consume(
-                        cost(*args, **kwargs) if callable(cost) else cost
-                    )
+                    consume_all(charges(args, kwargs))
                     yield from func(*args, **kwargs)
 
-                return gen_wrapper
+                wrapper = gen_wrapper
 
-            if inspect.isasyncgenfunction(func):
+            elif inspect.isasyncgenfunction(func):
 
                 @functools.wraps(func)
                 async def agen_wrapper(*args, **kwargs):
-                    await self.limiter.consume_async(
-                        cost(*args, **kwargs) if callable(cost) else cost
-                    )
+                    await consume_all_async(charges(args, kwargs))
                     async with aclosing(func(*args, **kwargs)) as stream:
                         async for item in stream:
                             yield item
 
-                return agen_wrapper
+                wrapper = agen_wrapper
 
-            @functools.wraps(func)
-            def sync_wrapper(*args, **kwargs):
-                self.limiter.consume(cost(*args, **kwargs) if callable(cost) else cost)
-                return func(*args, **kwargs)
+            elif inspect.iscoroutinefunction(func):
 
-            @functools.wraps(func)
-            async def async_wrapper(*args, **kwargs):
-                await self.limiter.consume_async(
-                    cost(*args, **kwargs) if callable(cost) else cost
-                )
-                return await func(*args, **kwargs)
+                @functools.wraps(func)
+                async def async_wrapper(*args, **kwargs):
+                    await consume_all_async(charges(args, kwargs))
+                    return await func(*args, **kwargs)
 
-            return async_wrapper if is_async else sync_wrapper
+                wrapper = async_wrapper
+
+            else:
+
+                @functools.wraps(func)
+                def sync_wrapper(*args, **kwargs):
+                    consume_all(charges(args, kwargs))
+                    return func(*args, **kwargs)
+
+                wrapper = sync_wrapper
+
+            setattr(wrapper, _CONSUME_CHAIN, _ConsumeChain(wrapper, func, limits))
+            return wrapper
 
         return decorator
 
@@ -1798,15 +2287,24 @@ class Spot:
             )
             save_sync = bool(wait)
 
+        # 保持期間の指定ミス (`retention="1w"` など) は、ここで検出する。
+        # 保存時まで検証を遅らせると、関数を実行した (課金された) 後で
+        # 例外になり、得られた結果を失う。
+        if retention is not None and not isinstance(retention, _ForeverSentinel):
+            parse_retention(retention)
+
         def decorator(func):
             key_fn = self._resolve_key_fn(func, keygen, input_key_fn)
-            self._check_closure_ambiguity(func, version)
-            is_async = inspect.iscoroutinefunction(func)
-            is_gen = inspect.isgeneratorfunction(func)
-            is_agen = inspect.isasyncgenfunction(func)
+            # 束縛メソッド・partial・callable インスタンスは、元の関数を基準に
+            # 種類 (async / ジェネレータ) と戻り値アノテーションを判定する。
+            base_func = _unbind(func).target
+            self._check_closure_ambiguity(base_func, version)
+            is_async = inspect.iscoroutinefunction(base_func)
+            is_gen = inspect.isgeneratorfunction(base_func)
+            is_agen = inspect.isasyncgenfunction(base_func)
             # 戻り値アノテーションに従って、キャッシュ値を元の型へ復元する (ADR-059)。
             # ジェネレータ関数では、要素の型 (Iterator[T] の T) を使う。
-            restorer = Restorer(func, elements=is_gen or is_agen)
+            restorer = Restorer(base_func, elements=is_gen or is_agen)
 
             # ストリーミング (ADR-060): 流しながら蓄積し、完了したら保存、ヒット時は再生
             if is_gen:

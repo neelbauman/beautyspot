@@ -140,6 +140,10 @@ class LifecyclePolicy:
                 "Retention.FOREVER cannot be used as default_retention. "
                 "Use it on individual @spot.mark(retention=Retention.FOREVER) instead."
             )
+        # ルールの保持期間は、ここで検証する。指定ミスが、関数を実行した後の
+        # 保存時まで見つからないのを防ぐ。
+        for rule in rules:
+            parse_retention(rule.retention)
         self.rules = rules
         self._default_retention = parse_retention(default_retention)
 

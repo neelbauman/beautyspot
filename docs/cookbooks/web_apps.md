@@ -84,7 +84,7 @@ async def stream_endpoint(prompt: str):
 
 ## 4. コンテナで動かす場合
 
-既定の保存先は、カレントディレクトリの `.beautyspot/` です。コンテナでは、再起動で失われないよう、永続ボリュームのパスを明示してください。
+既定の保存先は、カレントディレクトリの `.beautyspot/` です。コンテナでは、再起動で失われないよう、永続ボリュームのパスを明示してください。コードを変えたくない場合は、環境変数 `BEAUTYSPOT_DIR=/data/cache` を設定する方法もあります（[保存先を固定する](../guides/usage_patterns.md#beautyspot-dir)）。
 
 ```python
 db = bs.SQLiteTaskDB("/data/cache/my_web_api.db")

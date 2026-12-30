@@ -1,0 +1,74 @@
+active: true
+derived: false
+groups:
+- DI
+header: |
+  `bs.Spot` を、core.Spot を継承した薄いクラスにする
+level: 1.65
+links:
+- ARCH012: null
+- REQ012: null
+normative: true
+ref: ''
+reviewed: null
+status: accepted
+text: |
+  ## コンテキスト（背景）
+
+  ADR-026 で、`bs.Spot` を「既定の部品を組み立てて `core.Spot` を返す**関数**」として公開した。理由は 3 つである。
+
+  1. 名前だけで使い始められるようにする（`core.Spot` は DB・ストレージ・シリアライザを全部渡さないと作れない）。
+  2. `core.py` を具体的な実装（`SQLiteTaskDB` など）から切り離す。
+  3. 上級者が部品を差し替えられる余地を残す。
+
+  ADR-026 が代償として挙げたのは「`bs.Spot` を継承しにくい」ことだけだった。実際には、利用者が最初に書くコードで次の 2 つが予想と違う動きをする（2026-12-30 に確認）。
+
+  - `isinstance(spot, bs.Spot)` は `TypeError` になる（`bs.Spot` が型ではないため）。
+  - 型ヒントに `spot: bs.Spot` と書くと、型チェッカーがエラーにする。
+
+  正しい名前は `bs.SpotType` だが、ドキュメントのコード例 2 か所に現れるだけで、説明はどこにもなかった。「入口の名前」と「型の名前」が別々であることを、利用者が自分で発見する必要があった。
+
+  ADR-026 の 3 つの理由が求めているのは「組み立てを `core.py` の外で行う」ことであり、「`bs.Spot` が関数である」ことまでは求めていない。
+
+  ## 決定
+
+  `bs.Spot` を、`core.Spot` を継承した**薄いクラス**にする。
+
+  ```python
+  # beautyspot/__init__.py
+  class Spot(_Spot):
+      def __init__(self, name, db=None, storage_backend=None, ...):
+          # 既定の部品の組み立て（以前の関数の中身と同じ）
+          super().__init__(name=name, cache=resolved_cache, ...)
+  ```
+
+  - このクラスが受け持つのは、**既定の部品の組み立てだけ**である。キャッシュの振る舞い（`mark` / `cached_run` / `consume` など）は、すべて `core.Spot` にある。`bs.Spot` にメソッドを足さない。
+  - 引数の名前・順序・既定値は、関数だった頃と同じである。`bs.Spot(...)` という呼び出し方は変わらない。
+  - `bs.SpotType`（`core.Spot` の別名）は残す。`bs.Spot` の基底クラスなので、`bs.Spot(...)` で作ったものはすべて `bs.SpotType` でもあり、既存の型ヒントと `isinstance` はそのまま動く。ドキュメントでは `bs.Spot` を案内する。
+  - 組み立ての途中で内部の DB を作った後、`core.Spot` の引数の検証で失敗した場合は、その DB を閉じてから例外を送出する（呼び出し側は Spot を受け取っておらず、閉じる手段がないため）。渡された DB は閉じない。
+
+  ## 検討した代替案
+
+  | 案 | 採用しなかった理由 |
+  |---|---|
+  | 関数のままにして、ドキュメントで `bs.SpotType` を説明する | 挙動は変わらず安全だが、名前が 2 つある分かりにくさが残る。利用者が最初に書く `spot: bs.Spot` が動かないままになる |
+  | 組み立てを `core.Spot.__init__` へ移し、`bs.Spot = core.Spot` にする | `core.py` が `SQLiteTaskDB` などの具体的な実装を import することになり、ADR-026 の理由 2 を捨てることになる |
+  | メタクラスで `isinstance(x, bs.Spot)` だけを通す | 型チェッカーには効かない。仕組みが分かりにくい |
+
+  ## 影響
+
+  **良い点**
+
+  - `isinstance(spot, bs.Spot)` と `spot: bs.Spot` が使える。入口の名前と型の名前が 1 つになる。
+  - 組み立ては今までどおり `__init__.py` の 1 か所だけで、`core.py` は変わらない。ADR-026 の 3 つの理由はすべて保たれる。
+  - `bs.Spot` を継承して、チームの既定値を持つクラスを作れる（ADR-026 の代償が解消される）。
+
+  **代償**
+
+  - `Spot` という名前のクラスが 2 つになる（`beautyspot.Spot` と `beautyspot.core.Spot`）。エラーメッセージや `repr` では、モジュール名で区別する。
+  - `core.Spot` を直接作ったオブジェクト（テストなど）は、`isinstance(x, bs.Spot)` では偽になる。両方を受け取りたい場合は `bs.SpotType` を使う。
+  - `inspect.isfunction(bs.Spot)` は偽になる（`callable(bs.Spot)` は真のまま）。
+
+  ## ADR-026 との関係
+
+  ADR-026 の決定のうち、「既定の部品の組み立てを `__init__.py` で行う」「`core.Spot` を具体的な実装から守る」は引き継ぐ。「関数として公開する」だけを改める。

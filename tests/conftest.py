@@ -10,6 +10,12 @@ from beautyspot.db import SQLiteTaskDB
 collect_ignore_glob = ["typing/*.py"]
 
 
+@pytest.fixture(autouse=True)
+def _no_workspace_override(monkeypatch):
+    """開発者の環境で BEAUTYSPOT_DIR が設定されていても、テストが影響を受けないようにする。"""
+    monkeypatch.delenv("BEAUTYSPOT_DIR", raising=False)
+
+
 @pytest.fixture
 def inspect_db():
     """Factory fixture to inspect SQLite DB directly."""

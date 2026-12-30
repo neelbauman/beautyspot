@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `beautyspot` is a Python OSS library: a persistent, pickle-free cache plus rate limiter for expensive function calls, focused on LLM / external API calls. Priorities, in order: correctness (never a wrong cache hit) > safety > visibility > ease of use > speed. Published on PyPI as `beautyspot`.
 
 - **Python**: >=3.12 | **Package manager**: `uv` | **Build**: `hatchling` + `hatch-vcs`
-- **Public entry point**: `bs.Spot(...)` — factory function that wires all components via DI
+- **Public entry point**: `bs.Spot(...)` — a thin subclass of `core.Spot` whose `__init__` wires all components via DI (ADR-068)
 
 ## Development Commands
 
@@ -30,7 +30,7 @@ Single test: `uv run pytest tests/unit/test_foo.py::test_bar -x -q`
 ## Architecture
 
 ```
-bs.Spot() [__init__.py]      ← Factory function (DI wiring, the ONLY public entry point)
+bs.Spot() [__init__.py]      ← Thin subclass of core.Spot (DI wiring, the ONLY public entry point)
     │
     ▼
 core.Spot [core.py]          ← Main caching engine
@@ -40,21 +40,27 @@ core.Spot [core.py]          ← Main caching engine
     ├── restore         Restorer            (return-annotation driven type restoration)
     ├── storage_backend BlobStorageBase     (default: LocalStorage; also S3Storage)
     ├── storage_policy  StoragePolicyProtocol
-    ├── limiter         LimiterProtocol     (default: TokenBucket, GCRA algorithm)
+    ├── limiter         LimiterProtocol     (default: Gcra)
     ├── lifecycle_policy LifecyclePolicy
     └── executor        ThreadPoolExecutor  (background IO)
 ```
 
 ### Key Design Principles
 
-- **DI Everywhere**: All components are protocols/interfaces. `__init__.py:Spot()` is the **only** place that wires defaults. Never instantiate `core.Spot` directly.
+- **DI Everywhere**: All components are protocols/interfaces. `bs.Spot.__init__` (in `__init__.py`) is the **only** place that wires defaults; `bs.Spot` adds no behaviour beyond that wiring (methods belong on `core.Spot`, which must not import concrete implementations — ADR-026/068). Never instantiate `core.Spot` directly. `bs.SpotType` is the older name for the type (`core.Spot`); document `bs.Spot` for annotations and `isinstance`.
 - **Non-blocking Persistence**: `save_sync=True` (default) saves on calling thread. `save_sync=False` submits to `ThreadPoolExecutor`, flushed on `with spot:` exit. Background failures log at ERROR, never raise.
-- **Cache Key Stability**: Function `module.qualname` + `version=` string define cache identity (function bodies are NOT hashed; lambdas get a bytecode digest). `kwargs` order is irrelevant (sorted before hashing). Use `keygen=KeyGen.ignore("verbose")` to exclude args.
-- **Fail-closed Keys**: Never fall back to `str()`/`repr()` for cache keys. Values that cannot be identified raise `KeyGenerationError`; the call bypasses the cache with `CacheBypassWarning` (or raises when `strict_keys=True`). A wrong cache hit is the worst possible failure — see `docs/design_decisions.md` (ADR-055/056).
+- **Cache Key Stability**: Function `module.qualname` + `version=` string define cache identity (function bodies are NOT hashed; lambdas get a bytecode digest; a module run as a script is named by its import name / file stem instead of `__main__`, ADR-063). `kwargs` order is irrelevant (sorted before hashing). Use `keygen=KeyGen.ignore("verbose")` to exclude args.
+- **Fail-closed Keys**: Never fall back to `str()`/`repr()` for cache keys (this includes the return value of a user `keygen` function: non-strings are canonicalized, ADR-063). Values that cannot be identified raise `KeyGenerationError`; the call bypasses the cache with `CacheBypassWarning` (or raises when `strict_keys=True`). A wrong cache hit is the worst possible failure — see `docs/design_decisions.md` (ADR-055/056).
+- **Bound Values are Arguments**: `core._unbind` splits bound methods, `functools.partial` and callable instances into the underlying function plus pre-bound values, which are keyed like ordinary arguments (`cached_run(obj.method)` ≡ decorating the method; `partial(f, 1)(2)` ≡ `f(1, 2)`). Never drop `self` from the key by default. A class declares its identity with `__beautyspot_key__()`; without it all attributes are walked (ADR-066).
 - **Signature-bound Keys**: The default key binds arguments to the function signature and applies defaults (`f(3)` ≡ `f(x=3)`). Bind failures raise `ArgumentBindingError` internally and the function is called directly so Python's own `TypeError` surfaces (ADR-059).
 - **Data-only Results, Annotation-driven Restore**: Results are stored as plain MessagePack data (pydantic v2 / dataclass / Enum / set are encoded without registration; **no class path is ever stored**). `restore.Restorer` rebuilds the type named by the function's return annotation; ambiguous unions are not restored. A restore failure on a hit is treated as a cache miss.
-- **First Call ≡ Cache Hit**: The value returned on a miss is `restorer(loads(dumps(result)))`, so callers see the same value with or without a cache entry. Keep this invariant when touching `_execute_sync` / `_execute_async` / the stream engines.
+- **First Call ≡ Cache Hit**: The value returned on a miss is `restorer(loads(dumps(result)))`, so callers see the same value with or without a cache entry. Callers that waited on a concurrent identical call (Thundering Herd) rebuild their own copy from the saved bytes (`_HerdShared`); never hand the executor's object to waiters when the bytes are available. Keep this invariant when touching `_execute_sync` / `_execute_async` / the stream engines.
+- **Waiters Have No Default Limit**: A call waiting on a concurrent identical call waits until the running call finishes (`herd_timeout=None`, a warning every `HERD_WARN_INTERVAL`); only an explicit `herd_timeout` makes the waiter raise `TimeoutError`. Do not reintroduce a default limit: it fails the waiter while the executor is still healthy.
+- **Stacked Limits Reserve Together**: `@spot.consume(limiter=...)` decorators stacked directly on each other are merged into one wrapper (`_ConsumeChain`) and reserved at the same instant (`limiter.reserve_together`): the start time is the latest any limiter allows and every limiter advances from it. Never make stacked limiters wait one after the other — calls queued behind an expensive one are then released together and the outer limit is broken.
 - **Streaming**: Generator / async-generator functions are marked as streams (`_execute_stream_sync` / `_execute_stream_async`): pass items through, save only on normal completion, replay on hit, never save partial streams, no Thundering-Herd de-duplication (ADR-060).
+- **One Rule for Blob Location**: The default blob directory is derived from the database path only (`storage.default_blob_dir`: `<db dir>/blobs/<db name>/`), never from the Spot name. The factory, `MaintenanceService.from_path` and `gc` (`blob_dir_has_owner`) must all go through it; do not add a second place that guesses the location (ADR-067).
+- **One Rule for the Default Directory**: The default workspace is `./.beautyspot`, resolved from the working directory when the `Spot` is created, or the directory named by the `BEAUTYSPOT_DIR` environment variable. The factory, `SQLiteTaskDB()` and the CLI all get it from `_fs.default_workspace()`; never write `Path(".beautyspot")` elsewhere. Explicit `db=` / `storage_backend=` always win.
+- **Private by Default**: Directories and files that beautyspot creates are owner-only (0700 / 0600, `_fs.py`); existing directories and files are never chmod-ed and never get a `.gitignore`. Create cache directories through `_fs.ensure_cache_dir`, not a bare `mkdir`.
 - **Ease over Customization**: Defaults must work with zero configuration (indefinite retention, size-based blob routing). DI stays available but is documented as advanced; do not add required configuration.
 - **Minimal Dependencies**: The only required dependency is `msgpack` (ADR-061). Everything else is an extra (`data`, `s3`, `dashboard`) and must be imported lazily. numpy / pandas / pyarrow are referenced only when such a value is stored or restored (`_data.py`, ADR-062; ext codes 120-127 are reserved).
 - **Context Manager**: `with spot:` waits for pending background saves but does NOT shut down the executor — the instance is reusable.

@@ -71,6 +71,26 @@ ask("hi")   # {'text': '...', 'tokens': 42}   ← 初回から dict
 ask("hi")   # {'text': '...', 'tokens': 42}
 ```
 
+pydantic モデル・dataclass・`NamedTuple`・`Enum` がこうして dict などになったときは、気づけるように `UntypedResultWarning` が**関数ごとに 1 度だけ**表示されます（リストの中身がこれらの型である場合も含みます）。
+
+```text
+UntypedResultWarning: 'my_module.ask' returned an instance of Answer, but no return annotation
+identifies that type (it is missing, could not be resolved, or allows several types), so the
+value is returned as plain data (dict), on this call and on every cache hit. Annotate the
+return type (`-> Answer`) to get Answer back. This is reported once per function.
+```
+
+戻り値アノテーション（`-> Answer`）を書けば、警告は出なくなり、`Answer` が返ります。dict のままでよい場合は、無視するか、次のように抑止できます。
+
+```python
+import warnings
+import beautyspot as bs
+
+warnings.filterwarnings("ignore", category=bs.UntypedResultWarning)
+```
+
+`tuple` がリストになる、`set` がリストになる、といった変化には警告は出ません。
+
 ## 初回も 2 回目以降も、同じ値が返ります
 
 上の例で、**初回から** dict が返っていることに注目してください。
@@ -85,13 +105,28 @@ ask("hi")   # {'text': '...', 'tokens': 42}
     呼び出し元が受け取るのは復元されたコピーです。関数の中で保持しているオブジェクトと、同一（`is`）ではありません。
     また、pydantic モデルの private 属性や、dataclass のフィールドではない属性は保存されません。
 
+!!! note "pydantic の計算フィールド (`computed_field`)"
+    計算フィールドの値は保存データに含まれますが、モデルに戻すときには使われず、読み戻したモデルが自分で計算し直します。`extra="forbid"` のモデルでもそのままキャッシュできます。型ヒントなしで dict として受け取る場合は、計算フィールドの値も dict に入っています。
+
+    ただし、`Cat | Dog` のように複数のモデルを取りうるフィールドの中では、この処理は行われません（どのモデルとして保存されたかを決められないためです）。その場合に `extra="forbid"` と計算フィールドを併用すると、読み戻せずに `SerializationError` になることがあります。
+
 ## 復元できないとき
 
 | 状況 | 動作 |
 |---|---|
 | クラスの定義を変えて、保存済みのデータと合わなくなった | そのエントリはキャッシュミスとして扱われ、関数が再実行されます（WARNING ログ） |
-| アノテーションが `A | B` のように、どちらに戻すか決められない | 復元せず、dict やリストのまま返します（初回から一貫して。WARNING ログが 1 度出ます） |
+| アノテーションが `A | B` のように、どちらに戻すか決められない | 復元せず、dict やリストのまま返します（初回から一貫して。WARNING ログが 1 度出て、`UntypedResultWarning` も表示されます） |
 | 保存できない値を返した | `SerializationError`（次節） |
+
+!!! note "復元に失敗したときのメッセージ"
+    WARNING ログと `SerializationError` には、**どのフィールドが、なぜ失敗したか**だけが出ます。入力された値は出ません（結果には秘密や個人情報が入りうるためです）。
+
+    ```text
+    Cannot restore a cached value of type 'dict' to 'Out': 1 validation error:
+      count: Input should be a valid integer, unable to parse string as an integer
+    ```
+
+    元の例外（pydantic の検証エラーなど）は、原因（`__cause__`）として残ります。例外をトレースバックごと出力すると、そこには値が出ることがあります。pydantic のモデルでは、`model_config = ConfigDict(hide_input_in_errors=True)` を設定すると、原因の文面からも値が消えます。
 
 !!! tip "フィールドを追加したとき"
     必須のフィールドを追加すると、古いエントリは復元に失敗し、再実行されます。既定値のあるフィールドを追加した場合は、古いエントリも既定値で復元されます。
@@ -143,12 +178,29 @@ pip install "beautyspot[data]"   # numpy, pandas, pyarrow
 
 ```text
 SerializationError: Object of type 'Decimal' is not serializable.
-Value: 19.99...
 Hint: dataclasses, pydantic models, enums, sets, numpy arrays and pandas DataFrames are supported out of the box. For other types, use `spot.register(...)`.
+The value itself is not shown here, because it may contain secrets.
 ```
+
+メッセージには、型の名前だけが入ります。値の中身は入りません。保存できない値は、API クライアントや接続のように秘密を持つものが多く、例外のメッセージはログやエラー監視サービスへ流れるためです。値そのものを調べたい場合は、[例外の `.result`](#result-on-error) から取り出せます。
 
 * `save_sync=True`（既定）: 例外が送出されます。関数は実行済みですが、結果は保存されていません。
 * `save_sync=False`: 関数の結果はそのまま返り、保存の失敗が ERROR ログと `on_save_error` で通知されます。
+
+### 実行済みの結果を取り出す { #result-on-error }
+
+例外が送出された時点で、関数はすでに実行されています（API を呼んだ後です）。その戻り値は、例外の `result` 属性から取り出せます。
+
+```python
+try:
+    answer = ask("hi")
+except bs.SerializationError as e:
+    answer = e.result          # 関数が返した値そのもの（保存はされていません）
+```
+
+これは、原因を直すまでの間に結果を捨てないための手段です。保存できていないので、次の呼び出しでも関数は実行されます。
+
+`result` は、保存の失敗で送出される例外であれば、種類によらず付いています。たとえばディスクがいっぱいで DB に書き込めなかった場合は `sqlite3.OperationalError` が送出されますが、これも `e.result` を持ちます。`on_save_error` に渡される例外も同じです。
 
 対処は、次のいずれかです。
 
@@ -193,7 +245,7 @@ class Point:
 | サイズ | 保存先 |
 |---|---|
 | 1 MiB 以下 | SQLite のデータベース内 |
-| 1 MiB を超える | blob ストレージ（既定では `.beautyspot/blobs/<name>/` のファイル） |
+| 1 MiB を超える | blob ストレージ（既定では `.beautyspot/blobs/<name>/` のファイル。DB の場所を変えた場合は、[DB の隣](custom_backend.md)） |
 
 しきい値は `bs.Spot(..., blob_threshold=...)`（バイト数）で変更できます。常にどちらかに固定したい場合は、`save_blob=True` / `save_blob=False` を `bs.Spot(...)` または `@spot.mark(...)` に指定します。
 

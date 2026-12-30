@@ -46,6 +46,7 @@ import pytest
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)          # .beautyspot/ が tmp_path の下に作られる
+    # または: monkeypatch.setenv("BEAUTYSPOT_DIR", str(tmp_path / "cache"))
     import my_app.llm as module
     module = importlib.reload(module)    # Spot を作り直す
     yield module
@@ -58,7 +59,7 @@ Spot を関数（ファクトリ）で作るようにしておくと、テスト
 # my_app/cache.py
 import beautyspot as bs
 
-def create_spot(name: str = "my_app", **kwargs) -> bs.SpotType:
+def create_spot(name: str = "my_app", **kwargs) -> bs.Spot:
     return bs.Spot(name, **kwargs)
 ```
 

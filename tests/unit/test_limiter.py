@@ -154,3 +154,169 @@ def test_fractional_cost():
         # 次のリクエスト -> 0.5秒待機
         bucket.consume(1)
         mock_sleep.assert_called_with(0.5)
+
+
+# --- burst -------------------------------------------------------------------
+
+
+class _FakeClock:
+    """time.monotonic / time.sleep の代わり。sleep した分だけ時刻が進む。"""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock():
+    fake = _FakeClock()
+    with patch("time.monotonic", fake.monotonic), patch("time.sleep", fake.sleep):
+        yield fake
+
+
+def test_default_burst_is_strict_pacing(clock):
+    """burst を指定しなければ、これまでと同じ (最初の 1 回だけがすぐに実行される)。"""
+    explicit, default = Gcra(60, burst=1), Gcra(60)
+    for limiter in (explicit, default):
+        clock.now, clock.sleeps = 0.0, []
+        limiter.tat = 0.0
+        for _ in range(4):
+            limiter.consume(1)
+        assert clock.sleeps == [1.0, 1.0, 1.0]
+
+
+def test_burst_runs_that_many_calls_at_once_then_paces(clock):
+    limiter = Gcra(60, burst=10)  # 毎分 60 = 1 秒に 1 回
+
+    for _ in range(10):
+        limiter.consume(1)
+    assert clock.sleeps == []  # 10 回は待たない
+
+    for _ in range(3):
+        limiter.consume(1)
+    assert clock.sleeps == [1.0, 1.0, 1.0]  # 使い切った後は均等な間隔
+
+
+def test_burst_never_exceeds_the_long_run_rate(clock):
+    """どの時点でも、消費量が「経過時間 × 速度 + burst」を超えないこと。"""
+    limiter = Gcra(600, burst=50)  # 1 秒に 10
+    spent = 0
+    for _ in range(500):
+        limiter.consume(1)
+        spent += 1
+        assert spent <= clock.now * 10 + 50 + 1e-6
+
+    # まとめて使えたのは最初の 50 だけで、残りは速度どおり
+    assert clock.now == pytest.approx((500 - 50) / 10)
+
+
+def test_burst_refills_while_idle_and_is_capped(clock):
+    limiter = Gcra(60, burst=5)
+    for _ in range(5):
+        limiter.consume(1)
+    assert clock.sleeps == []
+
+    clock.now += 2.0  # 2 回分だけ回復する
+    for _ in range(3):
+        limiter.consume(1)
+    assert clock.sleeps == [1.0]  # 2 回はすぐ、3 回目は 1 秒待つ
+
+    clock.sleeps.clear()
+    clock.now += 3600.0  # 長く休んでも、貯まるのは burst まで
+    for _ in range(6):
+        limiter.consume(1)
+    assert clock.sleeps == [1.0]
+
+
+def test_burst_is_in_cost_units(clock):
+    limiter = Gcra(6000, burst=2000)  # 1 秒に 100
+
+    for _ in range(4):
+        limiter.consume(500)  # 合計 2000 までは待たない
+    assert clock.sleeps == []
+
+    limiter.consume(500)
+    assert clock.sleeps == [pytest.approx(0.01)]  # 許容量を 1 でも下回れば実行される
+    limiter.consume(500)
+    assert clock.sleeps[-1] == pytest.approx(5.0)  # 以降は 500 / 100 = 5 秒ごと
+
+
+@pytest.mark.asyncio
+async def test_burst_applies_to_async_consume():
+    limiter = Gcra(60, burst=3)
+    waits: list[float] = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    with patch("time.monotonic", return_value=0.0), patch("asyncio.sleep", fake_sleep):
+        limiter.tat = 0.0
+        for _ in range(4):
+            await limiter.consume_async(1)
+
+    assert waits == [1.0]
+
+
+@pytest.mark.parametrize("bad", [0, 0.5, -1, True, "5", float("nan"), 61])
+def test_burst_validation(bad):
+    with pytest.raises(ValueError, match="burst"):
+        Gcra(60, burst=bad)
+
+
+def test_spot_burst_option(tmp_path):
+    import beautyspot as bs
+
+    db = bs.SQLiteTaskDB(tmp_path / "b.db")
+    stg = bs.LocalStorage(tmp_path / "blobs")
+
+    spot = bs.Spot("burst", db=db, storage_backend=stg, tokens_per_minute=60, burst=10)
+    assert isinstance(spot.limiter, Gcra)
+    assert spot.limiter.burst == 10
+    spot.shutdown()
+
+    plain = bs.Spot("plain", db=db, storage_backend=stg)
+    assert plain.limiter.burst == 1  # 既定はこれまでと同じ
+    plain.shutdown()
+
+    with pytest.raises(ValueError, match="burst"):
+        bs.Spot("bad", db=db, storage_backend=stg, tokens_per_minute=60, burst=100)
+
+    # 自前のリミッターを渡した場合、burst は効かないので、黙って無視しない
+    with pytest.raises(bs.IncompatibleProviderError, match="burst"):
+        bs.Spot("both", db=db, storage_backend=stg, limiter=Gcra(60), burst=10)
+
+    db.shutdown()
+
+
+def test_burst_lets_parallel_calls_through(tmp_path):
+    """実際の時計で: 毎分 60 の上限でも、burst=10 なら 10 件がすぐに実行されること。"""
+    import time as real_time
+
+    import beautyspot as bs
+
+    db = bs.SQLiteTaskDB(tmp_path / "p.db")
+    spot = bs.Spot(
+        "parallel",
+        db=db,
+        storage_backend=bs.LocalStorage(tmp_path / "blobs"),
+        tokens_per_minute=60,
+        burst=10,
+    )
+
+    @spot.consume(cost=1)
+    def call(i: int) -> int:
+        return i
+
+    started = real_time.monotonic()
+    assert [call(i) for i in range(10)] == list(range(10))
+    assert real_time.monotonic() - started < 0.5  # burst なしなら 9 秒かかる
+
+    spot.shutdown()
+    db.shutdown()

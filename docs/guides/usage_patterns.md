@@ -17,7 +17,7 @@ ask_llm("hello")   # 実行される
 ask_llm("hello")   # キャッシュから返る
 ```
 
-* **Spot** は「保存先」と「回数制限」をまとめたものです。`bs.Spot("my_app")` は、実行時のカレントディレクトリに `.beautyspot/my_app.db` を作ります。
+* **Spot** は「保存先」と「回数制限」をまとめたものです。`bs.Spot("my_app")` は、実行時のカレントディレクトリに `.beautyspot/my_app.db` を作ります（[場所を固定する](#beautyspot-dir)）。
 * **mark** は「この関数の結果を保存する」という印です。同じ引数での 2 回目以降の呼び出しは、関数を実行せずに保存済みの結果を返します。プロセスを再起動しても同じです。
 
 `async def` の関数にも、同じように使えます。
@@ -134,6 +134,15 @@ with spot.cached_run(simulate, version="v1") as cached_simulate:
 
 `cached_run` は `mark` と同じオプション（`version`、`keygen`、`retention` など）を受け取ります。複数の関数を渡すと、タプルで返ります。
 
+オブジェクトのメソッド（`client.fetch` など）や `functools.partial` も包めます。このとき、メソッドが束縛されているオブジェクトや、あらかじめ渡した引数も、キーに含まれます。SDK のクライアントのように内容を識別できないオブジェクトのメソッドは、そのままではキャッシュされず `CacheBypassWarning` が表示されます。「どのクライアントで呼んでも結果は同じ」と言える場合は、`self` を除外してください。
+
+```python
+with spot.cached_run(client.fetch, keygen=bs.KeyGen.ignore("self")) as fetch:
+    fetch("q")
+```
+
+詳しくは [メソッドと `self`](caching.md#methods) を参照してください。
+
 ## 8. 保存された結果を見る・消す
 
 ```bash
@@ -150,7 +159,7 @@ beautyspot clear .beautyspot/my_app.db --func ask_llm    # 特定の関数の結
 
 ### 同名の関数は区別されます
 
-キャッシュは関数の完全修飾名（`モジュール名.関数名`）で区別されます。別のモジュールにある同名の関数が、キャッシュを共有することはありません。CLI の `--func` には、短い関数名と完全修飾名のどちらも指定できます。
+キャッシュは関数の完全修飾名（`モジュール名.関数名`）で区別されます。別のモジュールにある同名の関数が、キャッシュを共有することはありません。`python a.py` のように実行したスクリプトの関数は、ファイル名を使って `a.関数名` として区別されます（[詳細](caching.md#script-identity)）。CLI の `--func` には、短い関数名と完全修飾名のどちらも指定できます。
 
 ```bash
 beautyspot clear .beautyspot/my_app.db --func package_a.tasks.preprocess
@@ -158,10 +167,53 @@ beautyspot clear .beautyspot/my_app.db --func package_a.tasks.preprocess
 
 関数を別のモジュールへ移動したり、名前を変えたりすると、それまでのキャッシュは参照されなくなります。
 
+### 保存先を固定する（`BEAUTYSPOT_DIR`） { #beautyspot-dir }
+
+既定の保存先は、**Spot を作成した時点の**カレントディレクトリの `.beautyspot/` です。同じスクリプトを別のディレクトリから実行すると（cron、IDE の実行ボタン、コンテナなど）、別の空のキャッシュが使われ、すべての呼び出しがもう一度実行されます。エラーや警告は出ません。
+
+環境変数 `BEAUTYSPOT_DIR` を設定すると、どこから実行しても同じ場所に保存されます。コードは変えなくて構いません。
+
+```bash
+export BEAUTYSPOT_DIR=/var/cache/my_app
+python scripts/batch.py        # /var/cache/my_app/my_app.db に保存される
+beautyspot list                # CLI も同じ場所を見る
+```
+
+* `.beautyspot/` の代わりに使うディレクトリを指定します。`bs.Spot("my_app")` の DB は `$BEAUTYSPOT_DIR/my_app.db`、大きな結果は `$BEAUTYSPOT_DIR/blobs/my_app/` に保存されます。
+* 絶対パスを指定してください。相対パスはカレントディレクトリから解決されるので、場所は固定されません。`~` は展開されます。
+* `db=` や `storage_backend=` を明示した場合は、そちらが優先されます。
+* 設定していなければ、これまでどおりカレントディレクトリの `.beautyspot/` です。
+
+「保存したはずの結果が使われない」ときは、`echo $BEAUTYSPOT_DIR` と、実行したディレクトリを確認してください。
+
+### 型ヒントと `isinstance` には `bs.Spot` を使います { #spot-type }
+
+`bs.Spot` はクラスです。Spot を受け取る関数の型ヒントや、`isinstance` にそのまま使えます。
+
+```python
+def register(spot: bs.Spot) -> None:
+    assert isinstance(spot, bs.Spot)
+```
+
+以前のバージョンでは `bs.Spot` が関数だったため、型には `bs.SpotType` という別の名前を使う必要がありました。`bs.SpotType` は今も使えます（`bs.Spot(...)` で作ったものは、すべて `bs.SpotType` でもあります）。
+
 ### 同時に来た同じ呼び出しは、1 回だけ実行されます
 
 同じプロセスの中で、同じ引数の呼び出しが同時に発生した場合、実行されるのは 1 回だけです。他の呼び出しはその結果を待ちます（ストリーミングを除く）。
 複数のプロセスやマシンにまたがる重複実行の抑止は行いません。
+
+待っていた呼び出しは、それぞれ**別のコピー**を受け取ります。キャッシュから読んだときと同じで、1 か所で結果のリストや dict を書き換えても、他の呼び出しが受け取った値は変わりません。
+
+待つ時間に上限はありません。実行中の呼び出しが終わるまで待ち、5 分ごとに警告ログを出します。実行中の呼び出しが例外で終われば、待っていた呼び出しも同じ例外をすぐに受け取ります。
+
+一定時間で待つのをやめたい場合は、`herd_timeout` に秒数を指定します。超えると、待っていた側が `TimeoutError` を送出します。実行中の呼び出しは止まらず、終われば結果が保存されます。
+
+```python
+spot = bs.Spot("my_app", herd_timeout=60)  # 60 秒待って終わらなければ TimeoutError
+```
+
+!!! note "関数が固まる場合"
+    `herd_timeout` は、待っている側を解放するだけです。固まった呼び出しそのものは止まりません。外部 API を呼ぶ関数には、クライアント側のタイムアウトを設定してください。
 
 ### 実行状況を集計する（フック）
 

@@ -885,3 +885,44 @@ def test_cli_runs_without_third_party_cli_libraries(real_workspace: Path):
         )
         assert done.returncode == 0, done.stderr
         assert "demo" in done.stdout or "compute" in done.stdout
+
+
+def test_gc_removes_blobs_when_every_task_has_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """全件が期限切れの DB でも、gc が結果ファイルを残さないこと。
+
+    期限切れのタスクを削除した後の件数で「空の DB」と判定すると、blob の掃除が
+    スキップされ、ファイルがいつまでも残っていた。
+    """
+    import os
+    import time
+
+    import beautyspot as bs
+
+    monkeypatch.chdir(tmp_path)
+    spot = bs.Spot(name="expired", save_blob=True)
+
+    @spot.mark(retention="1h")
+    def compute(x):
+        return "x" * 10
+
+    compute(1)
+    compute(2)
+    spot.shutdown()
+
+    db_path = tmp_path / ".beautyspot" / "expired.db"
+    blob_dir = tmp_path / ".beautyspot" / "blobs" / "expired"
+    blobs = list(blob_dir.glob("*.bin"))
+    assert len(blobs) == 2
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE tasks SET expires_at = '2000-01-01 00:00:00'")
+    old = time.time() - 3600
+    for blob in blobs:
+        os.utime(blob, (old, old))
+
+    result = runner.invoke(["gc", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert "Removed 2 expired tasks" in result.output
+    assert list(blob_dir.glob("*.bin")) == []
