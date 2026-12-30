@@ -1,0 +1,73 @@
+active: true
+derived: false
+groups:
+- STORE
+header: |
+  結果ファイル（blob）の置き場所を、DB の場所だけから決める
+level: 1.64
+links:
+- REQ004: 9A-cHIZ8Od_oOq-BqIL_KcIImJ01qtU7k44L2-5vAPs=
+- SPEC009: y_hi4JOnLQKjo3ycehXN2LokL9V4moEZDWMgBvOlroo=
+normative: true
+ref: ''
+reviewed: null
+status: accepted
+text: |
+  ## コンテキスト（背景）
+
+  `beautyspot gc --force` が、使用中の結果ファイル（blob）をディレクトリごと削除することを再現した（2026-12-29）。
+
+  ```python
+  spot = bs.Spot("app", db=bs.SQLiteTaskDB("data/app.db"))   # storage_backend は省略
+  ```
+
+  この構成では、blob は `.beautyspot/blobs/app/` に置かれる。`gc` は「`.beautyspot/app.db` が無いので、持ち主のいないディレクトリだ」と判断して削除した。キャッシュは壊れず、次の呼び出しで関数が再実行されるが、課金される API を呼び直すことになる。
+
+  原因は、**blob の置き場所を、3 か所が別々に推測していた**ことにある。
+
+  | 場所 | 推測の方法 |
+  |---|---|
+  | `bs.Spot`（`__init__.py`） | Spot の**名前**から: `.beautyspot/blobs/{name}/` |
+  | CLI（`MaintenanceService.from_path`） | DB の**ファイル名**から: `<DB のディレクトリ>/blobs/<stem>/`（無ければ旧レイアウト） |
+  | `gc`（`scan_orphan_projects`） | `.beautyspot/blobs/X/` に対して `.beautyspot/X.db` が**あるか** |
+
+  3 つが一致するのは、DB も blob も既定の場所にある場合だけである。次の構成では食い違い、いずれも使用中のファイルが削除対象になった。
+
+  - DB を `.beautyspot/` の外に置く（上の例）。CLI の `show` / `clean` も、blob の無い `data/blobs/app/` を見ていた。
+  - Spot の名前と DB のファイル名が違う（`bs.Spot("x", db=SQLiteTaskDB(".beautyspot/app.db"))`）。
+  - DB の拡張子が `.db` ではない（`cache.sqlite`）。
+  - 同じ名前の Spot が、既定の DB と別の DB の両方で使われる（blob ディレクトリを共有し、片方の DB の掃除がもう片方のファイルを消す）。
+
+  ## 決定
+
+  1. **blob の既定の置き場所は、DB の場所だけから決める。** `storage.default_blob_dir(db_path)` が唯一の規則である。
+
+     ```
+     <DB のディレクトリ>/blobs/<DB の名前>/
+     DB の名前 = 拡張子が .db ならそれを除いたもの、それ以外ならファイル名そのもの
+
+     .beautyspot/my_app.db  ->  .beautyspot/blobs/my_app/        （既定の配置。変わらない）
+     data/app.db            ->  data/blobs/app/
+     data/cache.sqlite      ->  data/blobs/cache.sqlite/
+     ```
+
+  2. **`bs.Spot`・CLI・`gc` のすべてが、この規則を使う。** `gc` は逆向きの `blob_dir_owners` / `blob_dir_has_owner` で持ち主を判定する。置き場所が DB の場所だけから決まるので、「持ち主になりうるファイルがどれも無い」ことが、そのまま「使われていない」ことを意味する。
+  3. **Spot の名前は、blob の置き場所を決めない。** 名前が決めるのは、既定の DB のファイル名（`.beautyspot/{name}.db`）だけである。
+  4. **重なる組み合わせは、推測せずに断る。** 同じディレクトリに `X.db` と、拡張子のない `X` という 2 つの beautyspot の DB がある場合だけ、置き場所が重なる。このときは `ValidationError` を送出し、`storage_backend=`（`beautyspot clean` では `--blob-dir`）で明示するよう案内する。
+  5. **ファイルを持たない DB（独自の `TaskDB` 実装）で `storage_backend=` を省略した場合は、`.beautyspot/unmanaged/{name}/` に置く。** CLI はその DB を開けないので、`gc` が持ち主を探す `blobs/` の外に置く。
+  6. CLI の旧レイアウト（`.beautyspot/{name}/blobs/`）へのフォールバックは削除する。置き場所の候補が 2 つあること自体が推測であるため。
+
+  ## 検討した代替案
+
+  - **`gc --force` では、DB の見当たらないディレクトリを消さない（専用のオプションを要求する）**: 既存の配置もその場で守れるが、食い違いそのものは残る。`show` / `clean` が blob を見つけられない問題も直らない。利用者の判断（根本原因を解消する、後方互換は問わない）により不採用。
+  - **使用中の目印ファイルを置く**: アプリを 1 度動かすまで守られず、目印が残る限り不要なディレクトリも消えない。状態を増やさずに規則で決められるので不採用。
+  - **常にファイル名全体を使う（`blobs/my_app.db/`）**: 重なる組み合わせが完全になくなるが、既定の配置が変わり、すべての利用者の blob が読めなくなる。重なるのは `X.db` と拡張子のない `X` が同居する場合だけなので、検出して断る方法（決定 4）を採った。
+  - **ファイルを持たない DB では `storage_backend=` を必須にする**: 最も明示的だが、必須の設定を増やす（ADR-059 の方針）。`gc` の範囲外に置けば安全なので不採用。
+
+  ## 影響
+
+  - **既定の構成（`bs.Spot("name")`）には影響しない。**
+  - **`db=` で SQLite の場所を変え、`storage_backend=` を省略している構成では、blob の置き場所が変わる**（`.beautyspot/blobs/{name}/` → `<DB のディレクトリ>/blobs/<DB の名前>/`）。古い場所の blob は読まれず、該当の呼び出しは再実行される。古いディレクトリは、`gc` が持ち主のいないディレクトリとして削除する。引き継ぐには、ディレクトリを新しい場所へ移動する。
+  - CLI の `show` / `clean` / `prune` / `clear` が、`.beautyspot/` の外に置いた DB でも blob を見つけられるようになる。
+  - 旧レイアウト（`.beautyspot/{name}/blobs/`）の blob は、CLI から見えなくなる（`beautyspot clean` では `--blob-dir` で指定できる）。
+  - 回帰テスト: `tests/integration/storage/test_blob_layout.py`
