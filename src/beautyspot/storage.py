@@ -9,16 +9,24 @@ from pathlib import Path
 from abc import ABC, abstractmethod
 from typing import Any, TypeAlias, Iterator, Protocol, runtime_checkable
 from dataclasses import dataclass, field
+from beautyspot._fs import ensure_cache_dir
 from beautyspot.exceptions import CacheCorruptedError, ValidationError
 
-try:
-    import boto3
-    from botocore.exceptions import ClientError
-except ImportError:
-    boto3 = None
-    ClientError = Exception
-
 logger = logging.getLogger(__name__)
+
+
+def _s3_client_error() -> type[BaseException]:
+    """botocore の ``ClientError`` を返す (botocore が無ければ ``Exception``)。
+
+    boto3 / botocore は、S3 を使うときにだけ読み込む。モジュールの先頭で
+    import すると、インストールされているだけで ``import beautyspot`` のたびに
+    読み込まれ、起動が 0.1 秒ほど遅くなる (ADR-061)。
+    """
+    try:
+        from botocore.exceptions import ClientError
+    except ImportError:
+        return Exception
+    return ClientError
 
 ReadableBuffer: TypeAlias = bytes | bytearray | memoryview
 
@@ -165,24 +173,11 @@ class LocalStorage(BlobStorageMaintenable):
 
     @staticmethod
     def _ensure_cache_dir(directory: Path) -> None:
-        """
-        ディレクトリを作成し、Gitの管理下に入らないよう .gitignore を配置する。
+        """ディレクトリを作る。新しく作った場合は、権限を 0700 にして .gitignore を置く。
 
-        ``.gitignore`` を書くのは **このメソッドがディレクトリを新規作成した場合だけ**。
-        既存のディレクトリ（利用者のデータ置き場やプロジェクト直下など）に ``*`` を
-        書き込むと、そこにある無関係なファイルまで Git から見えなくなるため。
+        既存のディレクトリには触れない (`_fs.ensure_cache_dir`)。
         """
-        created = not directory.exists()
-        directory.mkdir(parents=True, exist_ok=True)
-        if not created:
-            return
-        gitignore_path = directory / ".gitignore"
-        if not gitignore_path.exists():
-            try:
-                gitignore_path.write_text("*\n")
-            except OSError as e:
-                # 権限問題などで書けない場合は処理を続行（ログのみ）
-                logger.warning(f"Failed to create .gitignore in {directory}: {e}")
+        ensure_cache_dir(directory)
 
     def _validate_key(self, key: str):
         """save() に渡されるキャッシュキーを検証する。
@@ -386,8 +381,12 @@ class S3Storage(BlobStorageMaintenable):
         s3_uri: str,
         s3_opts: dict[str, Any] | None = None,
     ):
-        if not boto3:
-            raise ImportError("Run `pip install beautyspot[s3]` to use S3 storage.")
+        try:
+            import boto3
+        except ImportError as e:
+            raise ImportError(
+                "Run `pip install beautyspot[s3]` to use S3 storage."
+            ) from e
 
         parts = s3_uri.replace("s3://", "").split("/", 1)
         self.bucket_name = parts[0]
@@ -410,6 +409,41 @@ class S3Storage(BlobStorageMaintenable):
             )
         return parts[0], parts[1]
 
+    def _own_key(self, location: str) -> str | None:
+        """``location`` がこの Storage の書き込んだオブジェクトなら、そのキーを返す。
+
+        ``location`` は DB に記録された文字列である。そのまま信用すると、DB を
+        書き換えられた場合や、別の環境の DB を持ち込んだ場合に、この認証情報で
+        触れる**任意のバケットのオブジェクト**を読み、削除することになる。
+        `LocalStorage` が ``base_dir`` の外を拒否するのと同じく、自分のバケットと
+        プレフィックスの外は扱わない。
+
+        判定は `list_keys` と同じ: ``save()`` が書き込む
+        ``s3://<bucket>/<prefix>/<key>.bin`` の形だけを自分のものとする。
+        それ以外は ``None``。
+
+        Raises:
+            ValidationError: ``location`` が ``s3://bucket/key`` の形でない場合。
+        """
+        bucket, key = self._parse_s3_uri(location)
+        own_prefix = f"{self.prefix}/"
+        if bucket != self.bucket_name or not key.startswith(own_prefix):
+            return None
+        name = key[len(own_prefix) :]
+        if not name or "/" in name or not name.endswith(".bin"):
+            return None
+        return key
+
+    def _foreign(self, location: str, action: str) -> str:
+        message = (
+            f"Refusing to {action} {location!r}: it is outside this storage "
+            f"(s3://{self.bucket_name}/{self.prefix}/). The cache record points "
+            "to another bucket or prefix; if you changed the bucket or prefix, "
+            "the entry is recomputed."
+        )
+        logger.warning(message)
+        return message
+
     def save(self, key: str, data: ReadableBuffer) -> str:
         s3_key = f"{self.prefix}/{key}.bin"
         buffer = io.BytesIO(data)
@@ -419,22 +453,28 @@ class S3Storage(BlobStorageMaintenable):
         return f"s3://{self.bucket_name}/{s3_key}"
 
     def load(self, location: str) -> bytes:
-        bucket, key = self._parse_s3_uri(location)
+        key = self._own_key(location)
+        if key is None:
+            # キャッシュミスとして扱われ、関数が再実行される
+            raise CacheCorruptedError(self._foreign(location, "read"))
         try:
-            resp = self.s3.get_object(Bucket=bucket, Key=key)
+            resp = self.s3.get_object(Bucket=self.bucket_name, Key=key)
             body = resp["Body"]
             try:
                 return body.read()
             finally:
                 body.close()
-        except ClientError as e:
+        except _s3_client_error() as e:
             raise CacheCorruptedError(f"S3 blob lost: {location}") from e
 
     def delete(self, location: str) -> None:
-        bucket, key = self._parse_s3_uri(location)
+        key = self._own_key(location)
+        if key is None:
+            self._foreign(location, "delete")
+            return
         try:
-            self.s3.delete_object(Bucket=bucket, Key=key)
-        except ClientError as e:
+            self.s3.delete_object(Bucket=self.bucket_name, Key=key)
+        except _s3_client_error() as e:
             # S3 の delete_object は存在しないオブジェクトに対してもエラーを返さないため、
             # ここに到達するのは権限エラーやネットワーク障害などの深刻なケース。
             # 握り潰さずにログへ記録し、GC が後続で回収できるようにする。
@@ -444,12 +484,14 @@ class S3Storage(BlobStorageMaintenable):
             )
 
     def get_mtime(self, location: str) -> float:
-        bucket, key = self._parse_s3_uri(location)
+        key = self._own_key(location)
+        if key is None:
+            raise CacheCorruptedError(self._foreign(location, "inspect"))
         try:
-            resp = self.s3.head_object(Bucket=bucket, Key=key)
+            resp = self.s3.head_object(Bucket=self.bucket_name, Key=key)
             # LastModified is a datetime object, convert to POSIX timestamp
             return resp["LastModified"].timestamp()
-        except ClientError as e:
+        except _s3_client_error() as e:
             raise CacheCorruptedError(
                 f"S3 blob lost or inaccessible: {location}"
             ) from e
@@ -477,6 +519,66 @@ class S3Storage(BlobStorageMaintenable):
                 if not name.endswith(".bin"):
                     continue
                 yield f"s3://{self.bucket_name}/{key}"
+
+
+def default_blob_dir(db_path: str | Path) -> Path:
+    """DB ファイルに対応する、結果ファイル (blob) の既定の置き場所を返す (ADR-067)。
+
+    ``<DB のディレクトリ>/blobs/<DB の名前>/``。DB の名前は、拡張子が ``.db`` なら
+    それを除いたもの、それ以外ならファイル名そのもの。
+
+        .beautyspot/my_app.db  ->  .beautyspot/blobs/my_app/
+        data/cache.sqlite      ->  data/blobs/cache.sqlite/
+
+    **置き場所は DB の場所だけから決まる。** `bs.Spot`・CLI・`gc` のすべてが
+    この関数 (と逆向きの `blob_dir_owners`) を使う。以前は、`bs.Spot` が Spot の
+    名前から、CLI が DB のファイル名から、`gc` が「同名の .db があるか」から、
+    別々に場所を推測していた。3 つが食い違うと、`gc` が使用中のファイルを
+    「持ち主のいないディレクトリ」と判断して削除した。
+
+    拡張子が ``.db`` 以外のときにファイル名をそのまま使うのは、同じディレクトリの
+    ``app.db`` と ``app.sqlite`` が置き場所を共有しないようにするため (共有すると、
+    片方の DB の掃除が、もう片方の DB のファイルを参照なしと判断して削除する)。
+
+    それでも重なる組み合わせが 1 つだけ残る: ``app.db`` と、拡張子のない ``app``
+    (一般には ``X.db`` と ``X``)。両方が beautyspot の DB として実在する場合は、
+    どちらの持ち物かを決められないので ``ValidationError`` を送出する。
+
+    Raises:
+        ValidationError: 同じ置き場所になる別の DB が、同じディレクトリにある場合。
+    """
+    path = Path(db_path)
+    is_dot_db = path.suffix == ".db"
+    blob_dir = path.parent / "blobs" / (path.stem if is_dot_db else path.name)
+
+    sibling = path.with_name(path.stem if is_dot_db else path.name + ".db")
+    if sibling.is_file():
+        from beautyspot.db import SQLiteTaskDB
+
+        if SQLiteTaskDB.is_task_db(sibling):
+            raise ValidationError(
+                f"The databases '{path}' and '{sibling}' would both keep their "
+                f"result files in '{blob_dir}', so one could delete the other's "
+                "files. Rename one of them, or give each its own directory "
+                "(`storage_backend=bs.LocalStorage(...)`; `beautyspot clean` "
+                "accepts `--blob-dir`)."
+            )
+    return blob_dir
+
+
+def blob_dir_owners(blob_dir: str | Path) -> list[Path]:
+    """`default_blob_dir` の逆。この blob ディレクトリの持ち主になりうる DB ファイルを返す。
+
+    どれも存在しなければ、そのディレクトリには持ち主がいない。
+    """
+    directory = Path(blob_dir)
+    workspace = directory.parent.parent
+    return [workspace / f"{directory.name}.db", workspace / directory.name]
+
+
+def blob_dir_has_owner(blob_dir: str | Path) -> bool:
+    """この blob ディレクトリを使う DB ファイルが、まだ存在するか。"""
+    return any(owner.is_file() for owner in blob_dir_owners(blob_dir))
 
 
 def create_storage(path: str, options: dict | None = None) -> BlobStorageMaintenable:

@@ -19,14 +19,18 @@ Details behind [SKILL.md](SKILL.md). Read the section you need.
 
 ## `bs.Spot(...)` options
 
-Always create a `Spot` through `bs.Spot(...)` (the factory in the package root).
+Always create a `Spot` through `bs.Spot(...)`. `bs.Spot` is a class, so it also
+works in type hints (`def run(spot: bs.Spot)`) and `isinstance(spot, bs.Spot)`.
+`bs.SpotType` is an older name for the same purpose and still works.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `name` (required) | | Storage is `./.beautyspot/<name>.db` and `./.beautyspot/blobs/<name>/`, resolved from the working directory when the `Spot` is created |
+| `name` (required) | | Storage is `./.beautyspot/<name>.db`, resolved from the working directory when the `Spot` is created. Large results go next to the database, in `<db dir>/blobs/<db name>/` (`./.beautyspot/blobs/<name>/` by default); passing `db=bs.SQLiteTaskDB(path)` moves both. The environment variable `BEAUTYSPOT_DIR` replaces `./.beautyspot` for every `Spot` and for the CLI, so the cache does not depend on the directory the program is started from |
 | `tokens_per_minute` | `10000` | Budget shared by every `@spot.consume` on this `Spot` |
+| `burst` | `1` | How much of the budget (same unit as `cost`) may be spent at once after idling. `1`: only the first call is immediate, the rest are evenly spaced. Keep `tokens_per_minute + burst` within the provider's per-minute limit |
 | `save_sync` | `True` | `True`: save before returning, raise on failure. `False`: save in the background |
 | `strict_keys` | `False` | `True`: raise `KeyGenerationError` instead of bypassing with a warning. Good for CI |
+| `herd_timeout` | `None` | Seconds a call waits for an identical call that is already running. `None`: wait until it finishes. When exceeded, the waiting call raises `TimeoutError`; the running call continues |
 | `on_save_error` | `None` | `callback(exc, context)` for failed saves. `context` has `func_name`, `cache_key`, `input_id`, `version`, `result_type`, `result_size` |
 | `lifecycle_policy` | keep forever | Retention rules by function-name pattern |
 | `gc_probability` | `0.0` | Chance, per new entry, of a background cleanup of expired entries |
@@ -77,6 +81,11 @@ cannot decorate; with several functions it yields a tuple of wrappers.
   the same call. **Changing a default value changes the key.**
 - `dict` key order and `set` order do not matter.
 - Renaming or moving the function changes its identity: old entries are no longer found.
+- A file run as a script is identified by its import name, not `__main__`:
+  `python train.py` gives `train.func`, `python -m pkg.train` gives `pkg.train.func`,
+  so two scripts with a same-named function do not share entries and `import train`
+  reuses what `python train.py` cached. Notebooks and the REPL have no file and stay
+  `__main__.func`: give each notebook its own `Spot` name (or a `version`).
 - Each `lambda` is identified by a digest of its bytecode. Named functions are not.
 - Marking the same nested function several times with different captured values
   emits `AmbiguousFunctionIdentityWarning`: captured variables are not part of
@@ -134,8 +143,9 @@ Choose by what the argument means:
 |---|---|
 | does not affect the result (client, logger, callback for progress) | `keygen=bs.KeyGen.ignore("name")` |
 | affects the result through a few fields | Pass those fields as arguments instead of the object |
-| is your own type with a clear identity | Register a canonicalizer (below) |
-| needs a fully custom key | `keygen=lambda *a, **k: "..."` (you are then responsible for including everything that matters) |
+| is an instance of your own class | Define `__beautyspot_key__(self)` on the class, returning what identifies it (`return self.dsn`) |
+| is a third-party type with a clear identity | Register a canonicalizer (below) |
+| needs a fully custom key | `keygen=lambda *a, **k: ...` returning a string or a tuple of plain values (you are then responsible for including everything that matters) |
 
 ```python
 import threading
@@ -150,6 +160,13 @@ class Connection:
 def _(conn: Connection):
     return ("Connection", conn.dsn)    # same DSN means same input
 ```
+
+Bound values are arguments too: for `cached_run(obj.method)` the instance is
+keyed as `self`, and `partial(f, 1)(2)` is keyed like `f(1, 2)`. A class
+without `__beautyspot_key__` is keyed by all of its attributes, so an instance
+whose attributes change on every call (counters, internal caches) misses every
+time without a warning; declare its identity. `__beautyspot_key__` is ignored
+on subclasses of `dict`, `list`, `tuple` (including `NamedTuple`) and `Enum`.
 
 Do not silence the warning with `warnings.filterwarnings`, and do not convert
 the argument with `str()`, `repr()` or `id()`: the first hides a cache that
@@ -240,10 +257,34 @@ understands that reading the cache can then execute code.
   replay; `context.result` is the list of items.
 - `send()` / `throw()` into the generator are not supported.
 
+## Several rate limits at once
+
+`@spot.consume(cost=..., limiter=...)` charges the given limiter instead of the
+`Spot`'s own. Stack one `consume` per limit:
+
+```py
+requests = bs.Gcra(60)        # requests per minute
+tokens = bs.Gcra(100_000)     # tokens per minute
+
+@spot.mark                                            # outermost
+@spot.consume(cost=1, limiter=requests)
+@spot.consume(cost=estimate_tokens, limiter=tokens)
+def ask(prompt: str) -> str: ...
+```
+
+- The call waits once, until every limit admits it.
+- Share one limiter object between all functions (and `Spot`s) that use the
+  same API key; a limiter created per function limits only that function.
+- Stack the `consume` decorators directly on each other. They are merged into
+  one reservation; with another decorator in between they wait one after the
+  other, which can let a queue of small calls through at once.
+- `bs.Gcra(per_minute, burst=n)` accepts the same `burst` as `bs.Spot`.
+
 ## Concurrency and processes
 
 - Threads and asyncio tasks in one process: identical concurrent calls run
-  once; the others wait for that result.
+  once; the others wait for that result and each receives its own copy of it.
+  There is no time limit on the wait unless `herd_timeout` is set.
 - Several processes (multiple workers, parallel jobs): safe to share the same
   SQLite file, but identical calls may run once per process, and each process
   has its own rate limiter.
@@ -273,6 +314,7 @@ understands that reading the cache can then execute code.
 | `bs.AmbiguousFunctionIdentityWarning` | One nested function marked several times with different captured values | Pass the values as arguments or include them in `version` |
 | `bs.SerializationError` | Return value (or stream item) is not storable | Return plain data / a model, or `register_type` |
 | `TypeError` from the wrapped call | Arguments do not match the function's signature | Fix the call; this is the function's own error |
+| `TimeoutError` mentioning `herd_timeout` | An identical call was still running after `herd_timeout` seconds | Raise the limit, or leave it unset to wait. The running call is not stopped |
 | `ValueError` from `consume` | `cost` exceeds `tokens_per_minute` | Lower the cost or raise the limit |
 | A stored entry is unreadable (missing blob, damaged data) | Treated as a miss; the function runs again and the entry is rewritten | Nothing to do. `beautyspot clean` removes leftover files |
 

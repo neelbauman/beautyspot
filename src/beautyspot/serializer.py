@@ -236,16 +236,15 @@ class MsgpackSerializer(SerializerProtocol, TypeRegistryProtocol):
         if builtin is not _NOT_BUILTIN:
             return builtin
 
-        try:
-            obj_repr = str(obj)[:200]
-        except Exception:
-            obj_repr = f"<{obj_type.__name__} (str() failed)>"
+        # 値の中身 (str / repr) はメッセージに含めない。保存できない値は、API
+        # クライアントや接続のように秘密を持つものが多く、例外のメッセージは
+        # ログやエラー監視サービスへ流れるため。型の名前で原因は特定できる。
         raise SerializationError(
             f"Object of type '{obj_type.__name__}' is not serializable.\n"
-            f"Value: {obj_repr}...\n"
             "Hint: dataclasses, pydantic models, enums, sets, numpy arrays and pandas "
             "DataFrames are supported out of the box. For other types, use "
-            "`spot.register(...)`."
+            "`spot.register(...)`.\n"
+            "The value itself is not shown here, because it may contain secrets."
         )
 
     def _ext_hook(self, code: int, data: bytes) -> Any:

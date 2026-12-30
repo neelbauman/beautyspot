@@ -57,34 +57,28 @@ class MaintenanceService:
         """
         # 遅延インポートで依存関係を解決
         from beautyspot.db import SQLiteTaskDB
-        from beautyspot.storage import create_storage
+        from beautyspot.storage import create_storage, default_blob_dir
         from beautyspot.serializer import MsgpackSerializer
 
         path = Path(db_path)
 
         # Blobディレクトリの推論ロジック
-        if blob_dir:
-            b_path = Path(blob_dir)
+        storage_target: str
+        if blob_dir and str(blob_dir).startswith("s3://"):
+            # Path を通すと "s3://bucket" が "s3:/bucket" に潰れ、ローカルの
+            # ディレクトリとして扱われてしまう。URI は文字列のまま渡す。
+            storage_target = str(blob_dir)
+        elif blob_dir:
+            storage_target = str(Path(blob_dir))
         else:
-            # bs.Spot(name="foo") のデフォルト配置:
-            #   .beautyspot/foo.db -> .beautyspot/blobs/foo/
-            parent = path.parent
-            stem = path.stem
-
-            # 現行レイアウト優先: .beautyspot/blobs/{name}/
-            candidate = parent / "blobs" / stem
-            if candidate.exists():
-                b_path = candidate
-            else:
-                # 旧レイアウトへのフォールバック: .beautyspot/{name}/blobs/
-                legacy = parent / stem / "blobs"
-                b_path = legacy if legacy.exists() else candidate
+            # bs.Spot と同じ規則で決める (推測しない、ADR-067)
+            storage_target = str(default_blob_dir(path))
 
         db = SQLiteTaskDB(path)
 
         service = cls(
             db=db,
-            storage=create_storage(str(b_path)),
+            storage=create_storage(storage_target),
             serializer=MsgpackSerializer(),
         )
         service._owns_db = True
@@ -408,20 +402,23 @@ class MaintenanceService:
     @staticmethod
     def scan_orphan_projects(workspace_dir: Path) -> list[Path]:
         """
-        Scan for blob directories in .beautyspot/blobs/ that have no corresponding .db file.
+        Scan for blob directories in .beautyspot/blobs/ whose database no longer exists.
         Returns a list of Path objects for the orphan directories.
+
+        持ち主の判定は、置き場所を決める規則 (`default_blob_dir`) の逆
+        (`blob_dir_owners`) で行う。置き場所は DB の場所だけから決まるので、
+        持ち主になりうるファイルがどれも無ければ、そのディレクトリは使われていない。
         """
+        from beautyspot.storage import blob_dir_has_owner
+
         blobs_root = workspace_dir / "blobs"
         if not blobs_root.exists():
             return []
 
         orphans = []
-        for entry in blobs_root.iterdir():
-            if entry.is_dir():
-                # blobs/{name} に対して {name}.db が存在するか確認
-                db_path = workspace_dir / f"{entry.name}.db"
-                if not db_path.exists():
-                    orphans.append(entry)
+        for entry in sorted(blobs_root.iterdir()):
+            if entry.is_dir() and not blob_dir_has_owner(entry):
+                orphans.append(entry)
 
         return orphans
 

@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
+from beautyspot._fs import WORKSPACE_ENV, default_workspace, describe_workspace
+from beautyspot.exceptions import ValidationError
 from beautyspot.maintenance import MaintenanceService
 
 _PROG = "beautyspot"
@@ -157,7 +159,11 @@ def get_service(db_path: str, blob_dir: Optional[str] = None) -> MaintenanceServ
     if not SQLiteTaskDB.is_task_db(path):
         raise CliError(f"Not a beautyspot database (no 'tasks' table): {db_path}")
 
-    return MaintenanceService.from_path(path, blob_dir)
+    try:
+        return MaintenanceService.from_path(path, blob_dir)
+    except ValidationError as e:
+        # 結果ファイルの置き場所を決められない (同じ場所を使う別の DB がある) など
+        raise CliError(str(e)) from e
 
 
 def _is_port_in_use(port: int) -> bool:
@@ -238,11 +244,23 @@ def _clean_orphan_blobs(service: MaintenanceService) -> None:
 # =============================================================================
 
 
+def _workspace() -> Path:
+    """既定の保存先 (カレントディレクトリの .beautyspot、または BEAUTYSPOT_DIR)。"""
+    try:
+        return default_workspace()
+    except ValidationError as e:
+        raise CliError(str(e)) from e
+
+
 def _list_databases() -> int:
-    beautyspot_dir = Path(".beautyspot")
+    beautyspot_dir = _workspace()
+    where = describe_workspace(beautyspot_dir)
 
     if not beautyspot_dir.exists():
-        _note("No .beautyspot/ directory found in current path.")
+        if os.environ.get(WORKSPACE_ENV, "").strip():
+            _note(f"No directory found at {where}.")
+        else:
+            _note("No .beautyspot/ directory found in current path.")
         _hint(
             "Hint: Run your cached functions first, or specify a database path:\n"
             "  beautyspot list ./path/to/tasks.db"
@@ -251,7 +269,7 @@ def _list_databases() -> int:
 
     db_files = _workspace_databases(beautyspot_dir)
     if not db_files:
-        _note("No SQLite databases found in .beautyspot/")
+        _note(f"No SQLite databases found in {where}")
         _hint("Hint: Run your cached functions first to create a database.")
         return 0
 
@@ -559,18 +577,34 @@ def _gc_expired_tasks(db_files: list[Path], dry_run: bool) -> None:
         _hint("  No expired tasks found.")
 
 
-def _gc_orphan_blobs(db_files: list[Path], dry_run: bool) -> None:
+def _databases_with_tasks(db_files: list[Path]) -> set[Path]:
+    """タスクを 1 件以上持つ DB の集合を返す (件数の取得は pandas に依存しない)。"""
+    result: set[Path] = set()
+    for db_path in db_files:
+        try:
+            if _get_task_count(db_path) > 0:
+                result.add(db_path)
+        except Exception:
+            continue
+    return result
+
+
+def _gc_orphan_blobs(
+    db_files: list[Path], dry_run: bool, had_tasks: set[Path]
+) -> None:
     _out(_style("Cleaning orphan blobs per project...", "bold"))
 
     total_orphan_blobs = 0
     for db_path in db_files:
         try:
+            # もともとタスクが無い DB はスキップする (空の DB に対して
+            # scan_garbage を走らせると、全 blob が孤立と誤判定される)。
+            # 判定には、期限切れのタスクを削除する**前**の件数を使う。削除後の
+            # 件数で判定すると、全件が期限切れだった DB が「空の DB」に見え、
+            # その blob がいつまでも残る。
+            if db_path not in had_tasks:
+                continue
             with get_service(str(db_path)) as service:
-                # タスクが存在しない DB はスキップする (空の DB に対して
-                # scan_garbage を走らせると、全 blob が孤立と誤判定される)。
-                # 件数の取得は pandas に依存しない方法で行う。
-                if _get_task_count(db_path) <= 0:
-                    continue
 
                 if dry_run:
                     orphan_blobs = service.scan_garbage()
@@ -595,18 +629,22 @@ def _gc_orphan_blobs(db_files: list[Path], dry_run: bool) -> None:
 
 
 def _cmd_gc(args: argparse.Namespace) -> int:
-    workspace = Path(".beautyspot")
+    workspace = _workspace()
     if not workspace.exists():
-        _note("No .beautyspot directory found.")
+        if os.environ.get(WORKSPACE_ENV, "").strip():
+            _note(f"No directory found at {describe_workspace(workspace)}.")
+        else:
+            _note("No .beautyspot directory found.")
         return 0
 
     # --- 1. 期限切れタスクと、プロジェクトごとの孤立 blob ---
     if args.expired:
         db_files = _workspace_databases(workspace)
         if db_files:
+            had_tasks = _databases_with_tasks(db_files)
             _gc_expired_tasks(db_files, args.dry_run)
             _out()
-            _gc_orphan_blobs(db_files, args.dry_run)
+            _gc_orphan_blobs(db_files, args.dry_run, had_tasks)
 
     _out()
 
@@ -864,7 +902,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "db",
         metavar="DB",
         nargs="?",
-        help="Path to SQLite database file (omit to list databases in .beautyspot/)",
+        help=(
+            "Path to SQLite database file (omit to list databases in .beautyspot/, "
+            "or in $BEAUTYSPOT_DIR when it is set)"
+        ),
     )
     sub.add_argument(
         "--limit", "-n", type=int, default=20, help="Number of records to show"
@@ -920,7 +961,8 @@ def _build_parser() -> argparse.ArgumentParser:
         _cmd_gc,
         "Clean up expired tasks and orphan storage in .beautyspot/",
         description=(
-            "Performs two types of cleanup in ./.beautyspot:\n"
+            "Performs two types of cleanup in ./.beautyspot (or in $BEAUTYSPOT_DIR\n"
+            "when it is set):\n"
             "  1. Expired tasks: removes tasks whose expiry has passed, and blob\n"
             "     files that no task refers to any more.\n"
             "  2. Orphan storage: removes blob directories that have no\n"

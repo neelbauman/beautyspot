@@ -15,6 +15,7 @@ from pathlib import Path
 from abc import ABC, abstractmethod
 from typing import Optional, TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 import weakref
+from beautyspot._fs import create_private_file, default_workspace, ensure_cache_dir
 from beautyspot.types import TaskRecord
 
 
@@ -269,13 +270,16 @@ class SQLiteTaskDB(TaskDBMaintenable, Flushable, Shutdownable):
         else:
             # hash(self) は PYTHONHASHSEED に依存し実行ごとに変わるため、
             # 決定的なデフォルトパスを使用する。
-            self.db_path = Path(".beautyspot/default.db").resolve()
+            self.db_path = (default_workspace() / "default.db").resolve()
             logger.warning(
                 "db_path not specified; defaulting to '%s'. "
                 "Use bs.Spot(name=...) for automatic path management.",
                 self.db_path,
             )
         self._ensure_cache_dir(self.db_path.parent)
+        # DB には引数と結果 (プロンプトや応答) が平文で入る。SQLite に作らせると
+        # umask どおり (多くは 0644) になるので、新しく作る場合は 0600 で先に作る。
+        create_private_file(self.db_path)
         self.timeout = timeout
         self._local = threading.local()
         self._write_queue: queue.Queue[object] = queue.Queue()
@@ -344,23 +348,11 @@ class SQLiteTaskDB(TaskDBMaintenable, Flushable, Shutdownable):
 
     @staticmethod
     def _ensure_cache_dir(directory: Path) -> None:
-        """
-        データベース格納用の親ディレクトリを作成し、.gitignore を配置する。
+        """ディレクトリを作る。新しく作った場合は、権限を 0700 にして .gitignore を置く。
 
-        ``.gitignore`` を書くのは **このメソッドがディレクトリを新規作成した場合だけ**。
-        既存のディレクトリ（利用者のデータ置き場やプロジェクト直下など）に ``*`` を
-        書き込むと、そこにある無関係なファイルまで Git から見えなくなるため。
+        既存のディレクトリには触れない (`_fs.ensure_cache_dir`)。
         """
-        created = not directory.exists()
-        directory.mkdir(parents=True, exist_ok=True)
-        if not created:
-            return
-        gitignore_path = directory / ".gitignore"
-        if not gitignore_path.exists():
-            try:
-                gitignore_path.write_text("*\n")
-            except OSError as e:
-                logger.warning(f"Failed to create .gitignore in {directory}: {e}")
+        ensure_cache_dir(directory)
 
     @contextmanager
     def _read_connect(self) -> Iterator[sqlite3.Connection]:

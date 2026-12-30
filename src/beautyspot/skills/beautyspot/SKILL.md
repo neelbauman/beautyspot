@@ -12,7 +12,7 @@ paces calls to respect rate limits. One decorator, no configuration.
 ```python
 import beautyspot as bs
 
-spot = bs.Spot("my_app")          # stores under ./.beautyspot/my_app.db
+spot = bs.Spot("my_app")          # stores under ./.beautyspot/my_app.db (or $BEAUTYSPOT_DIR)
 
 @spot.mark
 def ask(prompt: str) -> str:
@@ -56,8 +56,10 @@ Apply these every time. Each one prevents a silent, expensive mistake.
 4. **Annotate the return type.**
    `-> Answer` (a pydantic model or dataclass) gives typed results from the
    cache. Without an annotation the caller gets plain dicts/lists, from the
-   very first call. Avoid `-> A | B` for structured types: it cannot be
-   restored and comes back as plain data.
+   very first call, and an `UntypedResultWarning` is shown once per function.
+   Fix it by adding the annotation, not by silencing the warning. Avoid
+   `-> A | B` for structured types: it cannot be restored and comes back as
+   plain data.
 
 5. **`@spot.mark` outside, `@spot.consume` inside.**
    In this order a cache hit costs no rate-limit budget.
@@ -120,10 +122,38 @@ ask("a", threading.Lock())    # any unkeyable object stands in for a client here
 ask("a", threading.Lock())    # hit
 ```
 
-For methods, `self` is an argument too. Prefer module-level functions. If a
-method must be marked and the instance holds a client, use
-`keygen=bs.KeyGen.ignore("self")` and pass whatever affects the result (model
-name, temperature) as explicit arguments.
+For methods, `self` is an argument too, whether the method is decorated or a
+bound method is wrapped with `cached_run(obj.method)`. Prefer module-level
+functions. If a method must be marked and the instance holds a client or
+changes between calls, define `__beautyspot_key__` on the class and return
+only what affects the result:
+
+```python
+import threading
+import beautyspot as bs
+
+spot = bs.Spot("methods")
+
+class Summarizer:
+    def __init__(self, model: str):
+        self.model = model
+        self.client = threading.Lock()   # stands in for an unkeyable SDK client
+
+    def __beautyspot_key__(self):
+        return self.model                # what identifies this instance
+
+    @spot.mark
+    def summarize(self, text: str) -> str:
+        return f"{self.model}:{text}"
+
+assert Summarizer("m1").summarize("a") == "m1:a"
+assert Summarizer("m2").summarize("a") == "m2:a"   # different model, not a hit
+```
+
+Use `keygen=bs.KeyGen.ignore("self")` only when the result does not depend on
+the instance at all (wrapping a method of a third-party client you cannot
+edit). Ignoring `self` on a class with a `model` or `base_url` attribute
+returns one instance's result for another.
 
 ### Streaming
 
@@ -165,6 +195,12 @@ def call_api(q: str) -> str:
 `cost` may be a function of the call's arguments (for example an estimated
 token count). The limiter is per process: with N worker processes, give each
 `limit / N`. A single `cost` larger than `tokens_per_minute` raises `ValueError`.
+
+To keep two limits at once (requests per minute and tokens per minute), stack
+`consume` with one limiter each: `@spot.consume(cost=1, limiter=bs.Gcra(60))`
+over `@spot.consume(cost=estimate, limiter=bs.Gcra(100_000))`. Create each
+`bs.Gcra` once at module level, not inside the decorator call of every
+function, when functions share an API key (see `reference.md`).
 
 ### Not blocking on the save (web handlers, chat UIs)
 
@@ -216,7 +252,7 @@ and turn bypass warnings into errors so an uncached call cannot go unnoticed.
 ```python
 import beautyspot as bs
 
-def make_test_spot(tmp_path) -> tuple[bs.SpotType, bs.SQLiteTaskDB]:
+def make_test_spot(tmp_path) -> tuple[bs.Spot, bs.SQLiteTaskDB]:
     db = bs.SQLiteTaskDB(tmp_path / "test.db")
     spot = bs.Spot("test", db=db, storage_backend=bs.LocalStorage(tmp_path / "blobs"),
                    strict_keys=True)
@@ -234,8 +270,8 @@ default path is resolved from the working directory when the `Spot` is created.
 | `CacheBypassWarning` | An argument cannot be keyed. The message names it. Exclude it with `KeyGen.ignore(...)` if it does not affect the result; otherwise see [reference.md](reference.md#arguments-that-cannot-be-keyed). |
 | Old result returned after a code change | `version` was not bumped (rule 1). |
 | Function runs every time, no warning | An argument differs on every call (timestamp, request id, random seed). Exclude it or stop passing it. |
-| `SerializationError` | The return value is not plain data. Return a dataclass / pydantic model, or register the type. |
-| Result is a dict instead of a model | Missing or ambiguous return annotation (rule 4). |
+| `SerializationError` | The return value is not plain data. Return a dataclass / pydantic model, or register the type. The function has already run: its return value is on the exception as `e.result`. |
+| Result is a dict instead of a model, `UntypedResultWarning` | Missing, unresolvable or ambiguous return annotation (rule 4). A class defined inside a function cannot be resolved under `from __future__ import annotations`; define it at module level. |
 | Stream is never cached | It is not consumed to the end, or it raises. |
 
 More detail, all options and the full list of supported types:
@@ -253,4 +289,7 @@ beautyspot clear .beautyspot/my_app.db --func ask   # drop one function's entrie
 `clear`, `prune` and `gc` delete paid-for results. Ask the user before running
 them, and prefer bumping `version` (old entries stay available if the change
 is reverted). Never commit `.beautyspot/`: entries are stored unencrypted and
-may contain prompts, responses and personal data.
+may contain prompts, responses and personal data. Reading a cache never runs
+code, but entries are not tamper-proof: whoever can write to the cache location
+decides what the cached functions return, so share it only with people trusted
+to do that.
