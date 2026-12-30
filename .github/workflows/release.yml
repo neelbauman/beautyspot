@@ -1,20 +1,103 @@
 name: Release
 
+# タグ (v*) を push すると、テスト → ビルド → PyPI へ公開 → GitHub Release の作成 を行う。
+#
+# PyPI への公開は Trusted Publishing (OIDC) を使う。長期間有効な API トークンは
+# 使わない (リポジトリにも手元の .env にも置かない)。PyPI 側で、このリポジトリの
+# このワークフロー (release.yml、environment: pypi) を公開元として登録しておくこと。
+#
+# アクションは、タグではなくコミットのハッシュで固定する (タグは後から付け替えられる)。
+# 更新するときは、ハッシュと末尾のコメントの版を一緒に書き換える。
+
 on:
   push:
     tags:
       - 'v*'
 
+# 既定では何も書き込めない。必要な権限は、ジョブごとに最小限で与える。
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  build:
+    # 公開する配布物を作る。このジョブは PyPI にも GitHub にも書き込めない
+    # (プロジェクトのコードとビルドの依存を実行するのは、このジョブだけにする)。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0  # hatch-vcs がタグからバージョンを決めるため
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Type check (pyright)
+        run: |
+          uv run pyright src
+          uv run pyright tests/typing
+
+      - name: Test (pytest)
+        run: uv run pytest
+
+      - name: Build
+        run: uv build
+
+      - name: Inspect the distributions
+        # タグと同じバージョンであること (開発版や別の版を公開しない) と、
+        # 配布物に余計なファイルが入っていないことを確かめる。
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 tools/check_dist.py --version "${TAG#v}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    # build が作った配布物を、そのまま PyPI へ送る。リポジトリのコードは実行しない。
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/beautyspot/
+    permissions:
+      id-token: write  # Trusted Publishing (OIDC) に必要。これ以外の権限は持たせない
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: dist
+          path: dist/
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+
+      - name: Publish to PyPI
+        run: uv publish --trusted-publishing always dist/*
+
+  github-release:
+    # PyPI への公開が成功した後に、GitHub Release を作る。
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    
     steps:
-      - uses: actions/checkout@v4
-      
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
-        with:
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag

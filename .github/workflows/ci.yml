@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
 
+# アクションは、タグではなくコミットのハッシュで固定する (タグは後から付け替えられる)。
+# 更新するときは、ハッシュと末尾のコメントの版を一緒に書き換える。
 permissions:
   contents: read
 
@@ -20,11 +22,11 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0  # hatch-vcs がタグからバージョンを決めるため
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -48,11 +50,11 @@ jobs:
     # extras なし (msgpack だけ) で、import・基本動作・CLI が動くこと (ADR-061)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           python-version: "3.12"
 
@@ -99,11 +101,11 @@ jobs:
     # 無視されているだけのファイルは、明示的に除外しないと sdist に入る。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           python-version: "3.12"
 
@@ -119,44 +121,17 @@ jobs:
           uv build
 
       - name: Inspect the distributions
-        run: |
-          python3 - <<'PY'
-          import glob
-          import sys
-          import tarfile
-          import zipfile
-
-          (sdist,) = glob.glob("dist/*.tar.gz")
-          (wheel,) = glob.glob("dist/*.whl")
-
-          allowed = {"src", "tests", ".claude-plugin", "README.md", "CHANGELOG.md",
-                     "LICENSE", "pyproject.toml", "PKG-INFO", ".gitignore"}
-          names = [n.split("/", 1)[1] for n in tarfile.open(sdist).getnames() if "/" in n]
-          unexpected = sorted({n.split("/")[0] for n in names} - allowed)
-          leaked = [n for n in names if "decoy" in n or ".beautyspot" in n or "htmlcov" in n]
-          if unexpected or leaked:
-              sys.exit(f"sdist contains unexpected files: {unexpected} {leaked[:5]}")
-
-          wheel_names = zipfile.ZipFile(wheel).namelist()
-          for required in ("beautyspot/py.typed", "beautyspot/skills/beautyspot/SKILL.md",
-                           "beautyspot/skills/beautyspot/reference.md"):
-              if required not in wheel_names:
-                  sys.exit(f"wheel is missing {required}")
-          outside = [n for n in wheel_names if not n.startswith(("beautyspot/", "beautyspot-"))]
-          if outside:
-              sys.exit(f"wheel contains files outside the package: {outside[:5]}")
-          print(f"sdist: {len(names)} files, wheel: {len(wheel_names)} files")
-          PY
+        run: python3 tools/check_dist.py
 
   docs:
     # リンク切れやアンカー切れを検出する
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           python-version: "3.12"
 
